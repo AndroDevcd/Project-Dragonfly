@@ -1,0 +1,87 @@
+mod tests.app;
+
+import (
+    std.testing,
+    circuit,
+    common.util,
+    common.devices,
+    tests.common.devices,
+    app
+)
+
+tests "hardware" {
+    pins : mock_pin_factory;
+    air : nrf24_chip_model;
+
+    before_each {
+        pins = test_pins().enable_spi();
+        provide<common.util#logger>() { return mock<common.util#logger>(); };
+        air = new nrf24_chip_model();
+        air.update_fifo_status();
+        provide<spi_device>() { return air.spi; };
+    }
+
+    test "the controller's circuit passes its check and opens everything" {
+        hardware := controller_hardware(0);
+
+        expect(hardware.rig.is_checked());
+        expect(pins.mock(BUTTON_POWER_PIN).state() == 1);                  // the buttons have their 3.3 V
+        expect(pins.mock(UP_BUTTON_PIN).pull() == pin_pull.down);
+        expect(pins.mock(DOWN_BUTTON_PIN).pull() == pin_pull.down);
+        expect(pins.mock(SPORT_SWITCH_PIN).pull() == pin_pull.up);
+        expect(pins.mock(RADIO_CE).state() == 1);                          // the radio is listening
+        expect(hardware.radio.is_active());
+    }
+
+    test "a button is pressed when its pin goes high" {
+        hardware := controller_hardware(0);
+        expect(!hardware.up.is_pressed());
+
+        pins.mock(UP_BUTTON_PIN).drive_high();
+        expect(hardware.up.is_pressed());
+        expect(!hardware.down.is_pressed());
+    }
+
+    test "the sport switch is on when its pin is pulled to ground" {
+        hardware := controller_hardware(0);
+        expect(!hardware.is_sport_mode_on());
+
+        pins.mock(SPORT_SWITCH_PIN).drive_low();
+        expect(hardware.is_sport_mode_on());
+    }
+
+    test "the connecting light is an output" {
+        hardware := controller_hardware(0);
+        hardware.connecting_light.on();
+
+        expect(pins.mock(CONNECTING_LIGHT_PIN).state() == 1);
+    }
+
+    test "a pin the LCD's driver holds is refused, before anything opens" {
+        expect_throws<circuit_exception>() {
+            circuit.of {
+                kernel_owned_pins("the LCD", LCD_DC_PIN, LCD_RESET_PIN, LCD_BACKLIGHT_PIN);
+                led(LCD_RESET_PIN);                                         // v1's light was wiringPi 27
+            };
+        };
+        expect(pins.holder(LCD_RESET_PIN) == "");
+    }
+
+    test "a radio that does not answer leaves no pin held" {
+        air.answers = false;
+
+        expect_throws<hardware_exception>() { controller_hardware(0); };
+        expect(pins.holder(UP_BUTTON_PIN) == "");
+        expect(pins.holder(BUTTON_POWER_PIN) == "");
+        expect(pins.holder(RADIO_CE) == "");
+    }
+
+    test "close gives every pin back" {
+        hardware := controller_hardware(0);
+        hardware.close();
+
+        expect(pins.holder(UP_BUTTON_PIN) == "");
+        expect(pins.holder(RADIO_CE) == "");
+        expect(pins.holder(LCD_DC_PIN) == "");
+    }
+}

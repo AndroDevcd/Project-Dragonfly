@@ -1,1 +1,16 @@
 mod app;
+
+import (
+    common.devices,
+    common.network
+)
+
+class radio_manager {
+    radio : nrf24_radio;
+    net : radio_link;
+
+    radio_manager(radio: nrf24_radio) {
+        self->radio = radio;
+        net = radio_link(radio);
+    }
+}

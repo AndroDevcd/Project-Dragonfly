@@ -1,1 +1,64 @@
-mod ;
+mod common.devices;
+
+/**
+ * A RADIO: the one thing the link needs from the hardware
+ *
+ * A radio sends and receives FRAMES: small blocks of bytes, at most
+ * `FRAME_SIZE` long (32 for the nRF24L01). It promises nothing else - a frame
+ * may be lost, and nobody tells the sender. Everything that makes that usable
+ * (messages of any length, acknowledgements, retries) is the link's job, built
+ * on these two functions (common/network/radio_link.sharp).
+ *
+ *      real hardware      nrf24_radio      the chip over SPI (circuit), nrf24_radio.sharp
+ *      a test on a PC     mock<radio>()    what the test says it transmits and receives
+ *
+ * Both functions return at once: `receive` never waits for a frame. The link
+ * is driven by calling its `step()` again and again, so nothing in it may block.
+ *
+ *      C++ comparison: an abstract class with two pure virtual functions.
+ */
+interface radio {
+    /**
+     * Send one frame. `frame` is at most FRAME_SIZE bytes.
+     * @return true when the frame left the radio (NOT that it arrived)
+     */
+    def transmit(frame: byte[]) : bool;
+
+    /** The next frame that arrived, or null when none is waiting. */
+    def receive() : byte[]?;
+}
+
+/**
+ * What a radio can do besides carrying frames. The real one implements this
+ * too; a program that is handed one may use it, and works without.
+ */
+interface radio_control {
+    /** how strongly it transmits: 0 (least, for the bench) .. 3 (most) */
+    def set_power(level: long);
+}
+
+
+/**
+ * The radio's CHANNELS: which one it is on, and how busy the others are.
+ * (The real radio has them; in a test, a mock<channel_control>() does.)
+ */
+interface channel_control {
+    /** move to `channel` (0 .. 125) */
+    def set_channel(channel: long);
+    def current_channel() : long;
+    /**
+     * Listen for a moment on channels first .. first + count - 1 and put, for each, 1 into
+     * `into` when something strong was on the air there, 0 when not; then come back to the
+     * channel it was on. Returns how many were asked (it stops at the last channel, 125).
+     */
+    def sense(first: long, count: long, into: byte[]) : long;
+}
+
+/** the bytes of one frame of the nRF24L01, the radio this project uses */
+const FRAME_SIZE : long = 32;
+
+/**
+ * The HOME channel: where both ends start, and where each goes back to when it has lost
+ * the other (channels, not ported to v2 yet). 2521 MHz: above every Wi-Fi channel.
+ */
+const RADIO_CHANNEL : long = 121;

@@ -1,1 +1,11 @@
-mod ;
+mod common.di;
+
+import (
+    common.util,
+    std.di
+)
+
+
+component utility {
+    single { replaceable<logger>() { return logger("log", "device_log"); } }
+}

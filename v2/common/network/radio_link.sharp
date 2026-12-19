@@ -1,1 +1,193 @@
-mod ;
+mod common.network;
+
+import (
+    std.time,
+    common.devices,
+    common.util
+)
+
+/**
+ * THE LINK: messages between the drone and its controller, over a radio that
+ * loses frames
+ *
+ *      radio  --->  [ link ]  --->  messages of any length, in order,
+ *                                   delivered once - or reported as failed
+ *
+ * Both programs use this same class; neither is "the server".
+ *
+ *      net := radio_link(radio);
+ *      net.connect();                              // say hello until the other side answers
+ *
+ *      sent := net.send(mode.to_message());        // RELIABLE: acknowledged, repeated when lost
+ *      net.publish(readings.to_message());         // not reliable: sent once (telemetry)
+ *
+ *      for(;;) {
+ *          net.step();                             // do the work that is due now
+ *          m := net.next_message();                        // a message that arrived, or null
+ *          ...
+ *      }
+ *
+ * NOTHING HERE BLOCKS OR STARTS A THREAD. All work happens inside `step()`:
+ * it reads the frames that arrived, acknowledges them, sends what is due and
+ * notices silence. The time is `date_time.now_ms()`, so a test moves it with
+ * test_time() and "nothing was heard for three seconds" takes no time at all.
+ *
+ * THE PARTS
+ *      frame.sharp       the 32 bytes on the air
+ *      sender.sharp      what waits to go out; retries (link_sender)
+ *      receiver.sharp    pieces in, whole messages out (link_receiver)
+ *      delivery.sharp    what send() gives back
+ *      this file         the connection: hello, heartbeat, lost
+ *
+ * HOW A RELIABLE MESSAGE TRAVELS (stop and wait)
+ *
+ *      sender                              receiver
+ *        piece 0  ----------------------->   keeps it, expects piece 1
+ *                 <-----------------------   ack 0
+ *        piece 1  ---------X (lost)
+ *        ... link_retry_after_ms pass ...
+ *        piece 1  ----------------------->   keeps it
+ *                 <---------X (lost)         ack 1
+ *        ... link_retry_after_ms pass ...
+ *        piece 1  ----------------------->   has it already: acks again, keeps nothing
+ *                 <-----------------------   ack 1
+ *        piece 2 (LAST) ----------------->   the message is complete: delivered ONCE
+ *
+ * One reliable message is on its way at a time; the next waits its turn, so
+ * messages arrive in the order they were sent. A piece that is not
+ * acknowledged after link_max_attempts sends fails the whole message, and
+ * the link goes on with the next.
+ *
+ * THE CONNECTION (link_state.sharp). While connected, a side that had nothing
+ * to say for link_heartbeat_ms sends a heartbeat, so silence always means
+ * "out of reach" and never "nothing to say". `on_state_changed` is told about
+ * every change, and the log gets a line: the drone's failsafe and the
+ * controller's "no signal" picture both hang on it.
+ *
+ * THE TIMING is a link_timing, injected and read at every step: each program
+ * gives its own (the controller's comes from its settings).
+ */
+class radio_link {
+    private device : radio;
+    private outbox : link_sender;
+    private inbox := new link_receiver();
+
+    private inject timing : link_timing;
+    private inject log : logger;
+    private const tag := "link";
+
+    private current : link_state = link_state.disconnected;
+    private heard_at : long = 0;                      // when a frame last arrived
+    private hello : delivery? = null;                   // the hello that is on its way
+    private wants_connection : bool = false;
+
+    /** told about every change of state */
+    on_state_changed : (link_state)()? = null;
+
+    frames_heard : long = 0;                          // for tests and a status screen
+
+    radio_link(device: radio) {
+        self->device = device;
+        outbox = new link_sender(device, date_time.now_ms());
+    }
+
+    // ------------------------------------------------------------------ what a program calls
+
+    def state() : link_state { return current; }
+    def is_connected() : bool { return current == link_state.connected; }
+
+    /**
+     * Start (or keep) trying to reach the other side: a hello is sent until
+     * it is acknowledged, and sent again whenever the connection is lost.
+     * The side that only waits to be called never has to call this.
+     */
+    def connect() {
+        wants_connection = true;
+    }
+
+    /** Send a message RELIABLY: acknowledged piece by piece and repeated when lost. */
+    def send(m: message) : delivery {
+        return outbox.enqueue(m, true);
+    }
+
+    /** Send a message once, without acknowledgement (telemetry). */
+    def publish(m: message) {
+        outbox.enqueue(m, false);
+    }
+
+    /** how many reliable messages have not been delivered or given up yet */
+    def pending() : long { return outbox.pending(); }
+
+    /** The next complete message that arrived, or null. Each is handed out once. */
+    def next_message() : message? { return inbox.next_message(); }
+
+    /** Do the work that is due now. Call it often: every few milliseconds. */
+    def step() {
+        now : long = date_time.now_ms();
+        receive_frames(now);
+        maintain_connection(now);
+        outbox.send_due_frames(now, timing.retry_after_ms(), timing.max_attempts());
+        check_for_silence(now);
+    }
+
+    // what was sent so far, for tests and a status screen
+    def frames_sent() : long { return outbox.frames_sent; }
+    def resends() : long { return outbox.resends; }
+
+    // ------------------------------------------------------------------ receiving
+
+    private def receive_frames(now: long) {
+        most : long = timing.max_frames_per_step();
+        for(count : long = 0; count < most; count++) {
+            bytes := device.receive();
+            if(bytes == null) { return; }
+            f := frame.decode(bytes!!);
+            if(f == null) { continue; }             // not one of ours
+            frames_heard++;
+            heard_at = now;
+            change_state(link_state.connected);
+
+            got : frame = f!!;
+            if(got.is_ack()) {
+                outbox.handle_ack(got);
+            } else if(got.is_reliable()) {
+                // Every reliable piece is acknowledged, also one that is here already:
+                // the sender repeats a piece exactly because OUR acknowledgement was lost.
+                outbox.transmit_frame(frame.ack_for(got.type, got.number, got.piece), now);
+                inbox.reliable_piece(got);
+            } else {
+                inbox.unreliable_piece(got);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the connection
+
+    private def change_state(to: link_state) {
+        if(current == to) { return; }
+        log.event(tag, current.to_string() + " -> " + to.to_string());
+        current = to;
+        if(on_state_changed != null) {
+            told := on_state_changed!!;
+            told(to);
+        }
+    }
+
+    /** say hello while not connected (when asked to connect); say "still here" when connected and silent */
+    private def maintain_connection(now: long) {
+        if(hello != null && !hello!!.is_pending()) { hello = null; }
+        if(current != link_state.connected) {
+            if(wants_connection && hello == null) { hello = send(new message(message_types.HELLO)); }
+            return;
+        }
+        if(now - outbox.spoke_at >= timing.heartbeat_ms() && !outbox.has_unreliable_waiting()) {
+            publish(new message(message_types.HEARTBEAT));
+        }
+    }
+
+    private def check_for_silence(now: long) {
+        if(current == link_state.connected && now - heard_at >= timing.lost_after_ms()) {
+            change_state(link_state.lost);
+        }
+    }
+}

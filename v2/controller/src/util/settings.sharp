@@ -1,0 +1,352 @@
+mod app.util;
+
+import (
+    std.io,
+    std.data,
+    std.system,
+    std.text,
+    std.di,
+    std.guikit.core.state,
+    common.util,
+    common.network
+)
+
+/**
+ * WHAT THE PILOT CHOSE, kept between runs.
+ *
+ *      settings := settings_manager("config", "dragonfly");    // config/dragonfly.json
+ *
+ *      settings.radio_power.peek_value()          // what it is now, for the logic
+ *      settings.radio_power.value                 // the same as a state, for a screen to show
+ *      settings.radio_power.try_set(3);           // checked, and saved at once
+ *      settings.jam_seconds.advance();            // one step on: 0, 10 .. 60, then 0 again
+ *      settings.light_mode.set_enabled(true);     // a yes/no setting
+ *
+ * Every change is saved at once: there is no "apply" button on a screen with
+ * two buttons. A value a setting does not allow (radio power 9) is refused -
+ * `try_set` answers false and nothing is touched.
+ *
+ * WHERE A VALUE COMES FROM, the last one that has it wins:
+ *
+ *      1. the setting's own first value                    (below, where it is declared)
+ *      2. the file            config/dragonfly.json        { "radio_power": 2, "light_mode": true }
+ *      3. the environment     DRAGONFLY_RADIO_POWER=3 ./controller
+ *
+ * The file is the one place the settings are kept: the controller writes it,
+ * and it can be edited by hand (the link's timing, which no screen changes).
+ * It is NOT the project's settings.json, which is the compiler's.
+ *
+ * The environment is for the bench: try a value for one run without touching
+ * what is saved. Such a value is NOT written to the file until the setting is
+ * changed on the controller, which is the pilot choosing again. The name is
+ * the setting's in capitals after `DRAGONFLY_`; a yes/no setting takes true /
+ * false, yes / no, on / off, 1 / 0.
+ *
+ * SETTINGS NEVER THROW, like the log: a file that is missing, cannot be read
+ * or is not json leaves the first values; a value that is not allowed is
+ * skipped, and a name nobody knows (a file from a newer version) is ignored;
+ * a save that fails leaves the controller running with what it has. What went
+ * wrong goes to the log, one line each, under the tag "settings".
+ *
+ * A NEW SETTING is one line in the constructor (`add_number_setting` or `add_flag_setting`) and a
+ * field to reach it by. Reading, checking, the file and the environment
+ * follow from that line.
+ */
+
+/** the flight modes, as the drone is told them */
+const FLIGHT_NORMAL : long = 0;
+const FLIGHT_SPORT : long = 1;
+
+/** what comes before a setting's name in the environment: DRAGONFLY_RADIO_POWER */
+const SETTING_PREFIX : string = "DRAGONFLY_";
+
+/**
+ * One setting: a whole number between `lowest` and `highest`, in steps of
+ * `step` from the lowest. A yes/no setting is 0 or 1 (a state for a screen
+ * is a number: state.sharp says why).
+ */
+class setting {
+    name : string;
+    first : long;
+    lowest : long;
+    highest : long;
+    step : long;
+    is_flag : bool;
+
+    /** the value, as a state: a screen that reads it is built again when it changes */
+    value : state<long>;
+
+    private kept : long;              // what the file has: the pilot's choice, without what the environment put over it
+    private owner : settings_manager;
+
+    setting(owner: settings_manager, name: string, first: long, lowest: long, highest: long, step: long, is_flag: bool) {
+        self->owner = owner;
+        self->name = name;
+        self->first = first;
+        self->lowest = lowest;
+        self->highest = highest;
+        self->step = step;
+        self->is_flag = is_flag;
+        self->kept = first;
+        self->value = new state<long>(first);
+    }
+
+    /** the value now, for the logic (a screen reads `value`) */
+    def peek_value() : long {
+        return value.peek();
+    }
+
+    /** a yes/no setting: is it on? */
+    def is_on() : bool {
+        return value.peek() != 0;
+    }
+
+    /** may the setting have this value? */
+    def is_allowed(wanted: long) : bool {
+        return wanted >= lowest && wanted <= highest && (wanted - lowest) % step == 0;
+    }
+
+    /** set it and save; false - and nothing changed - for a value it does not allow */
+    def try_set(wanted: long) : bool {
+        if(!is_allowed(wanted)) { return false; }
+        kept = wanted;
+        value.value = wanted;
+        owner.save();
+        return true;
+    }
+
+    /** a yes/no setting: on or off */
+    def set_enabled(on: bool) {
+        if(on) { try_set(1); }
+        else { try_set(0); }
+    }
+
+    /** one step on, and from the highest back to the lowest: what a single button does to a setting */
+    def advance() {
+        wanted : long = peek_value() + step;
+        if(wanted > highest) { wanted = lowest; }
+        try_set(wanted);
+    }
+
+    /** back to its first value, saved */
+    def reset() {
+        try_set(first);
+    }
+
+    /** its name in the environment: DRAGONFLY_RADIO_POWER */
+    def environment_name() : string {
+        return SETTING_PREFIX + io_strings.to_upper(name);
+    }
+
+    // ---- for settings_manager
+
+    /** what the file is to hold for it */
+    def saved_value() : long {
+        return kept;
+    }
+
+    /** a value read from the file: the pilot's choice */
+    def load_saved(read: long) {
+        kept = read;
+        value.value = read;
+    }
+
+    /** a value from the environment: for this run, not for the file */
+    def override_for_this_run(read: long) {
+        value.value = read;
+    }
+}
+
+class settings_manager : link_timing {
+    flight_mode : setting;      // FLIGHT_NORMAL / FLIGHT_SPORT (sent to the drone)
+    dim_screen : setting;       // low brightness
+    light_mode : setting;       // the light theme instead of the dark one
+    radio_power : setting;      // 0 (least) .. 3 (most)
+    utc_offset : setting;       // hours to add to UTC for the clock on the status bar
+    jam_seconds : setting;      // how long a jam lasts: 0 (off), 10, 20 .. 60
+    jam_channel : setting;      // which channel the jammer disturbs (121 = the home channel)
+    jam_width : setting;        // channels each side of it the jam covers (11 ~ one Wi-Fi channel)
+
+    // the radio link's timing (common.network, radio_link): no screen changes these - they are
+    // tuned on the bench, in the file or from the environment (DRAGONFLY_LINK_LOST_AFTER_MS=3000)
+    link_retry_after_ms : setting;          // an unacknowledged piece is sent again after this long
+    link_max_attempts : setting;            // ... at most this many times; then the message has failed
+    link_heartbeat_ms : setting;            // connected and silent for this long: say "still here"
+    link_lost_after_ms : setting;           // nothing heard for this long: the connection is lost
+    link_max_frames_per_step : setting;     // so one step() never spends forever on a flood of frames
+
+    private inject log: common.util#logger;
+    private const tag := "settings";
+
+    private all : list<setting> = new list<setting>();
+    private folder : string;
+    private path : string;
+
+    /** the settings of `<folder>/<name>.json`, with the environment over them */
+    settings_manager(folder: string, name: string) {
+        self->folder = folder;
+        self->path = folder + "/" + name + ".json";
+
+        flight_mode = add_number_setting("flight_mode", FLIGHT_NORMAL, FLIGHT_NORMAL, FLIGHT_SPORT, 1);
+        dim_screen = add_flag_setting("dim_screen", false);
+        light_mode = add_flag_setting("light_mode", false);
+        radio_power = add_number_setting("radio_power", 0, 0, 3, 1);
+        utc_offset = add_number_setting("utc_offset", 0 - 5, 0 - 12, 14, 1);
+        jam_seconds = add_number_setting("jam_seconds", 0, 0, 60, 10);
+        jam_channel = add_number_setting("jam_channel", 121, 0, 125, 1);
+        jam_width = add_number_setting("jam_width", 11, 1, 62, 1);
+
+        link_retry_after_ms = add_number_setting("link_retry_after_ms", 40, 5, 1000, 1);
+        link_max_attempts = add_number_setting("link_max_attempts", 8, 1, 50, 1);
+        link_heartbeat_ms = add_number_setting("link_heartbeat_ms", 250, 50, 5000, 1);
+        link_lost_after_ms = add_number_setting("link_lost_after_ms", 1500, 200, 30000, 1);
+        link_max_frames_per_step = add_number_setting("link_max_frames_per_step", 64, 1, 1024, 1);
+
+        load();
+    }
+
+    /** a whole-number setting: its first value, the lowest and the highest it may have, and the step between them */
+    private def add_number_setting(name: string, first: long, lowest: long, highest: long, step: long) : setting {
+        made := new setting(self, name, first, lowest, highest, step, false);
+        all.add(made);
+        return made;
+    }
+
+    /** a yes/no setting */
+    private def add_flag_setting(name: string, first: bool) : setting {
+        start : long = 0;
+        if(first) { start = 1; }
+        made := new setting(self, name, start, 0, 1, 1, true);
+        all.add(made);
+        return made;
+    }
+
+    /** the setting with this name, or null */
+    def find(name: string) : setting? {
+        for(i : long = 0; i < all.size(); i++) {
+            if(all.at(i).name == name) { return all.at(i); }
+        }
+        return null;
+    }
+
+    /** every setting, in the order they are declared */
+    def all_settings() : list<setting> {
+        return all;
+    }
+
+    /** every setting back to its first value, saved */
+    def reset() {
+        for(i : long = 0; i < all.size(); i++) {
+            all.at(i).load_saved(all.at(i).first);
+        }
+        save();
+    }
+
+    // ------------------------------------------------------------ link_timing: the radio link's timing
+
+    override def retry_after_ms() : long { return link_retry_after_ms.peek_value(); }
+    override def max_attempts() : long { return link_max_attempts.peek_value(); }
+    override def heartbeat_ms() : long { return link_heartbeat_ms.peek_value(); }
+    override def lost_after_ms() : long { return link_lost_after_ms.peek_value(); }
+    override def max_frames_per_step() : long { return link_max_frames_per_step.peek_value(); }
+
+    // ------------------------------------------------------------ reading
+
+    /** read everything again: the file, then the environment (the constructor does this once) */
+    def load() {
+        read_file();
+        for(i : long = 0; i < all.size(); i++) {
+            found := environment.value(all.at(i).environment_name());
+            if(found != null) { apply_environment_text(all.at(i), found!!, "the environment"); }
+        }
+    }
+
+    /** the json file: `{ "radio_power": 2, "light_mode": true }` */
+    private def read_file() {
+        try {
+            saved := new file(path);
+            if(!saved.exists()) { return; }
+            root := json.parse(saved.read_text());
+            if(!root.is_object()) {
+                log.event(tag, path + ": not a json object; the first values are used");
+                return;
+            }
+            for(i : long = 0; i < all.size(); i++) {
+                one := all.at(i);
+                found := root.find(one.name);
+                if(found == null || found!!.is_null()) { continue; }
+                written : json_value = found!!;
+
+                read : long = 0;
+                fits : bool = false;
+                if(written.is_bool() && one.is_flag) {
+                    if(written.as_bool()) { read = 1; }
+                    fits = true;
+                } else if(written.is_number()) {
+                    read = written.as_number();
+                    fits = written.as_number() == read;         // (a whole number: 2, not 2.5)
+                }
+                if(fits && one.is_allowed(read)) { one.load_saved(read); }
+                else { log.event(tag, path + ": `" + one.name + "` has a value it does not allow; skipped"); }
+            }
+        } catch(problem: exception) {
+            log.event(tag, path + ": could not be read (" + problem.get_message() + "); the first values are used");
+        }
+    }
+
+    /** a value written as text (the environment): for this run only */
+    private def apply_environment_text(one: setting, text: string, from: string) {
+        word : string = text.to_lower();
+        read : long = 0;
+        fits : bool = false;
+        if(one.is_flag && (word == "true" || word == "yes" || word == "on")) {
+            read = 1;
+            fits = true;
+        } else if(one.is_flag && (word == "false" || word == "no" || word == "off")) {
+            fits = true;
+        } else {
+            number := number_parser.parse_int_or_null(text);
+            if(number != null) {
+                read = number!!;
+                fits = true;
+            }
+        }
+        if(fits && one.is_allowed(read)) { one.override_for_this_run(read); }
+        else { log.event(tag, from + ": " + one.environment_name() + "=" + text + " is not a value it allows; skipped"); }
+    }
+
+    // ------------------------------------------------------------ writing
+
+    /**
+     * Write the file: every setting, as the pilot chose it. Each `try_set`
+     * calls this. When it cannot be written the controller carries on with
+     * what it has; the log says why.
+     *
+     * @return true when the file was written
+     */
+    def save() : bool {
+        root := json_value.new_object();
+        for(i : long = 0; i < all.size(); i++) {
+            one := all.at(i);
+            if(one.is_flag) { root.put_bool(one.name, one.saved_value() != 0); }
+            else { root.put_number(one.name, one.saved_value()); }
+        }
+        try {
+            dir := new file(folder);
+            if(!dir.exists() && !dir.mkdir()) {
+                log.event(tag, folder + ": the folder could not be made; the settings were not saved");
+                return false;
+            }
+            new file(path).write_text(root.to_pretty_string() + "\n");
+            return true;
+        } catch(problem: exception) {
+            log.event(tag, path + ": could not be written (" + problem.get_message() + ")");
+        }
+        return false;
+    }
+}
+
+component user_settings {
+    single { replaceable<settings_manager>() { return settings_manager("app", "settings"); } }
+    single { replaceable<link_timing>() { return get<settings_manager>(); } }
+}

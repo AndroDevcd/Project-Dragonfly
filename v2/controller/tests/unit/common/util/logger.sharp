@@ -1,16 +1,15 @@
-mod tests.util;
+mod tests.common.util;
 
 import (
     std.testing,
-    tests.unit,
     std.time,
     std.io,
-    common.util
+    common.util,
+    std.util
 )
 
-def logger_tests() {
-    tests("logger") {
-        epoch: _int64 = 1794728417000; //  Sunday, November 15, 2026 at 7:40:17 AM
+tests "logger" {
+        epoch: long = 1794728417000; //  Sunday, November 15, 2026 at 7:40:17 AM
         time: mock_time_hal;
         file_sys : mock_disk_hal;
 
@@ -19,22 +18,22 @@ def logger_tests() {
             file_sys = test_files();
         }
 
-        test("logger file is created successfully") {
+        test "logger file is created successfully" {
             expect(date_time.now_ms() == epoch);
             log := logger("log", "foo");
 
             log.event("test_tag", "test message");
             expect(file_sys.has("log/11-15-26-07-40-17_foo.log"));
-        };
+        }
 
-        test("failed directory creation prevents logging") {
+        test "failed directory creation prevents logging" {
             file_sys.fail_writes();
             log := logger("log", "foo");
 
             expect(log.writing == false);
         }
 
-        test("failed file write stops logger events") {
+        test "failed file write stops logger events" {
             log := subject<logger>("log", "foo");
 
             expect(log.writing == true);
@@ -55,5 +54,15 @@ def logger_tests() {
             log_data = file_sys.read("log/11-15-26-07-40-17_foo.log");
             expect(log_data == "[11-15-26 07:40:17.000] [test_tag] test message\n");
         }
-    };
+
+        test "oversized file resets log file" {
+            log := subject<logger>("log", "foo");
+
+            time.advance_days(1);
+            file_sys.write("log/11-15-26-07-40-17_foo.log", "d".repeat(data_size.of_megabytes(50).bytes()));
+
+            log.event("test_tag", "test message");
+            expect(file_sys.has("log/11-16-26-07-40-17_foo.log"));
+        }
 }
+

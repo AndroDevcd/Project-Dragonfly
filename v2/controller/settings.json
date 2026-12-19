@@ -1,0 +1,14 @@
+{
+  "name": "controller",
+  "version": "1.0",
+  "output": "controller",
+  "ignore_folders": [
+    "build"
+  ],
+  "extern_lib": [
+    "../common"
+  ],
+  "packages": {
+    "github.com/androdevcd/circuit": "0.2.1"
+  }
+}

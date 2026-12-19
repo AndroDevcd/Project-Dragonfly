@@ -1,0 +1,384 @@
+mod common.devices;
+
+import (
+    std,
+    std.io,
+    circuit,
+    common.util
+)
+
+/**
+ * THE RADIO: the nRF24L01, spoken to over SPI from Sharp (circuit's spi_device),
+ * with its CE line on a circuit pin. No C++, no RF24 library.
+ *
+ * This class does ONE thing: put a 32-byte frame on the air, and hand over a
+ * frame that arrived. Everything above that - messages of any length,
+ * acknowledgements, resends, "is the other side still there" - is the link
+ * (common/network), tested on a PC without a radio.
+ *
+ * WIRING: CE on GPIO 22 (BCM) unless the circuit gives another, the chip on SPI bus 0 / chip select 0
+ * (/dev/spidev0.0). SPI at 4 MHz, not the 10 MHz RF24 used by default: on this
+ * build's breadboard wiring - and with the AS01-ML01DP5 (PA/LNA) module - 10 MHz
+ * left the chip answering a bare register read but not setting up reliably.
+ * This is the clock between the Pi and the chip, NOT the over-the-air rate.
+ *
+ * NOTHING HERE WAITS FOR THE OTHER SIDE. A send waits at most SEND_WAIT_MS for
+ * the chip to say "sent" or "gave up", then empties the chip's queue: a frame
+ * whose answer never came (a dip in the radio's power, a bit lost on the SPI
+ * wires) must never freeze the controller's one loop. Before anything talks to
+ * the chip, `is_chip_ready()` reads one register to see it is still connected, so
+ * a radio unplugged while the program runs just means "no frame".
+ *
+ * The register map and the order of the set-up are the chip's datasheet
+ * (nRF24L01+ Product Specification 1.0), as the RF24 library does them.
+ */
+class nrf24_radio base device : radio, radio_control, channel_control {
+    private inject spi : spi_device;
+    private inject log : logger;
+    private const tag := "radio";
+
+    private is_controller : bool;
+    private ce_pin : long;
+    private ce : pin? = null;
+    private started : bool = false;
+    private power_level : long = 0;
+    private tuned : long = RADIO_CHANNEL;
+
+    // one SPI transfer at a time: a command byte and up to a frame behind it (allocated once)
+    private out : char[] = new char[FRAME_SIZE + 1];
+    private into : char[] = new char[FRAME_SIZE + 1];
+
+    /**
+     * The radio, as a circuit device. Made inside a circuit (circuit.of { }) it
+     * waits for check(), which looks at its CE pin with every other pin of the
+     * controller first; made on its own it is checked and started at once.
+     * Started, it is powered up and listening.
+     *
+     * @param is_controller  true on the controller, false on the drone: the two ends
+     *                       listen on each other's address
+     * @param power          0 (least) .. 3 (most)
+     * @param ce_pin         the GPIO (BCM) the chip's CE is wired to
+     * @throws hardware_exception when SPI is off or the chip does not answer (wiring, power)
+     */
+    nrf24_radio(is_controller: bool, power: long, ce_pin: long = RADIO_CE_PIN) {
+        self->is_controller = is_controller;
+        self->ce_pin = ce_pin;
+        power_level = clamp(power, 0, 3);
+        kind_ = "nRF24L01 radio";
+        ready();
+    }
+
+    // ------------------------------------------------------------------ device
+
+    override def describe() : string { return kind_ + " (CE GPIO" + ce_pin + ", SPI0 CE0)"; }
+
+    /** CE is the radio's one GPIO pin; its SPI pins belong to the bus, which the kernel drives */
+    override def pin_needs() : list<pin_need> {
+        needs := new list<pin_need>();
+        needs.add(new pin_need(ce_pin, "output", describe()));
+        return needs;
+    }
+
+    /** 1 while the chip is started and answering */
+    override def value() : double { return is_chip_ready() ? 1 : 0; }
+    override def set_value(value: double) {
+        throw new invalid_operation_exception(describe() + " has no value to set: use transmit, set_power, set_channel");
+    }
+    override def is_active() : bool { return is_chip_ready(); }
+
+    /** take CE and bring the chip up, listening (the circuit calls this after check()) */
+    override def open_pins() {
+        log.event(tag, "radio: starting (" + describe() + ")");
+        if(!circuit.board().spi0_enabled) {
+            throw new hardware_exception("the radio needs SPI0, which is off: switch SPI on (raspi-config, or dtparam=spi=on in config.txt)");
+        }
+        maker := circuit.pins();
+        maker.reserve(ce_pin, describe());
+        try {
+            ce = maker.pin(ce_pin);
+            ce!!.output_with_state(0);
+            initialize_chip();
+        } catch(failure: throwable) {
+            maker.release(ce_pin);
+            ce = null;
+            opened_ = false;
+            throw failure;
+        }
+        log.event(tag, "radio: up");
+    }
+
+    /** power the chip down and give CE back */
+    override def close_pins() {
+        if(is_chip_ready()) {
+            stop_listening();
+            write_register(nrf24.CONFIG, nrf24.EN_CRC | nrf24.CRCO);     // powered down
+        }
+        started = false;
+        circuit.pins().release(ce_pin);
+        ce = null;
+    }
+
+    private def initialize_chip() {
+        thread.sleep(5);                                    // the chip's power-on reset
+
+        // Retries first: a chip that does not answer reads back 0 or 0xFF, and RF_SETUP too
+        write_register(nrf24.SETUP_RETR, (2 << 4) | 3);      // the chip's own resends: 3, 750 us apart
+        write_register(nrf24.SETUP_AW, 3);                   // 5-byte addresses
+        write_register(nrf24.RF_SETUP, rf_setup_value());
+        setup := read_register(nrf24.RF_SETUP);
+        if(setup == 0 || setup == 0xff || !is_chip_connected()) {
+            throw new hardware_exception(
+                "the radio does not answer: check its power and wiring "
+                    + "(CE on GPIO " + ce_pin + ", SPI bus 0)"
+            );
+        }
+
+        write_register(nrf24.RF_CH, tuned);
+        write_register(nrf24.FEATURE, 0);                    // no dynamic payloads, no ack payloads
+        write_register(nrf24.DYNPD, 0);
+        write_register(nrf24.EN_AA, 0x3f);                   // the chip's acknowledgement on every pipe
+        write_register(nrf24.RX_PW_P0, FRAME_SIZE);
+        write_register(nrf24.RX_PW_P1, FRAME_SIZE);
+
+        // The two ends listen on each other's sending address. Pipe 0 carries the
+        // acknowledgements of what this end sends, so it has the sending address too.
+        sending := is_controller ? DRONE_ADDRESS : CONTROLLER_ADDRESS;
+        listening := is_controller ? CONTROLLER_ADDRESS : DRONE_ADDRESS;
+        write_address(nrf24.TX_ADDR, sending);
+        write_address(nrf24.RX_ADDR_P0, sending);
+        write_address(nrf24.RX_ADDR_P1, listening);
+        write_register(nrf24.EN_RXADDR, 0x03);
+
+        write_register(nrf24.STATUS, nrf24.STATUS_FLAGS);
+        send_command(nrf24.FLUSH_RX);
+        send_command(nrf24.FLUSH_TX);
+        write_register(nrf24.CONFIG, nrf24.EN_CRC | nrf24.CRCO | nrf24.PWR_UP);     // 16-bit CRC, powered up
+        thread.sleep(5);                                     // 1.5 ms to come up from power-down
+        started = true;
+        start_listening();
+    }
+
+    // ------------------------------------------------------------------ radio
+
+    /** true when the frame left the radio (NOT that it arrived: the link finds that out) */
+    override def transmit(frame: byte[]) : bool {
+        if(!is_chip_ready()) { return false; }
+        stop_listening();
+        send_command(nrf24.FLUSH_TX);                             // nothing left over from a send that was given up
+
+        out[0] = to_spi_byte(nrf24.W_TX_PAYLOAD);
+        for(i : long = 0; i < FRAME_SIZE; i++) { out[i + 1] = to_spi_byte(i < sizeof(frame) ? frame[i] : 0); }
+        spi.transfer(out, into, FRAME_SIZE + 1);
+
+        ce!!.set_state(1);
+        gave_up_at := nano_time() + SEND_WAIT_MS * 1000000;
+        while((read_status() & (nrf24.TX_DS | nrf24.MAX_RT)) == 0 && nano_time() < gave_up_at) { }
+        ce!!.set_state(0);
+        send_command(nrf24.FLUSH_TX);                             // (empty when it went; a frame nobody acknowledged otherwise)
+        start_listening();
+        return true;
+    }
+
+    /** the next frame that arrived, or null */
+    override def receive() : byte[]? {
+        if(!is_chip_ready()) { return null; }
+        if((read_register(nrf24.FIFO_STATUS) & nrf24.RX_EMPTY) != 0) { return null; }
+
+        out[0] = nrf24.R_RX_PAYLOAD;
+        for(i : long = 1; i <= FRAME_SIZE; i++) { out[i] = to_spi_byte(nrf24.NOP); }
+        spi.transfer(out, into, FRAME_SIZE + 1);
+        frame := new byte[FRAME_SIZE];
+        for(i : long = 0; i < FRAME_SIZE; i++) { frame[i] = (into[i + 1] & 0xff) as byte; }
+
+        write_register(nrf24.STATUS, nrf24.RX_DR);          // (after the copy: it reuses `into`)
+        return frame;
+    }
+
+    // ------------------------------------------------------------------ radio_control, channel_control
+
+    override def set_power(level: long) {
+        if(!is_chip_ready()) { return; }
+        power_level = clamp(level, 0, 3);
+        write_register(nrf24.RF_SETUP, rf_setup_value());
+    }
+
+    override def set_channel(channel: long) {
+        if(!is_chip_ready() || channel < 0 || channel > 125) { return; }
+        write_register(nrf24.RF_CH, channel);
+        tuned = channel;
+    }
+
+    override def current_channel() : long { return tuned; }
+
+    /**
+     * IS ANYTHING STRONG ON THESE CHANNELS? - the chip's received power detector
+     * (RPD): after listening on a channel for at least 130 microseconds it says
+     * whether a signal of about -64 dBm or more was there. Yes or no, nothing more.
+     * At most 16 channels a call (about 3 ms), so the program's loop is not held up.
+     */
+    override def sense(first: long, count: long, into_: byte[]) : long {
+        if(!is_chip_ready()) { return 0; }
+        wanted : long = count > 16 ? 16 : count;
+        if(wanted > sizeof(into_)) { wanted = sizeof(into_); }
+
+        asked : long = 0;
+        stop_listening();
+        for(i : long = 0; i < wanted; i++) {
+            channel : long = first + i;
+            if(channel < 0) { continue; }
+            if(channel > 125) { break; }
+            write_register(nrf24.RF_CH, channel);
+            start_listening();
+            busy_wait_micros(140);
+            heard : bool = (read_register(nrf24.RPD) & 1) != 0;
+            stop_listening();
+            heard = heard || (read_register(nrf24.RPD) & 1) != 0;   // (the bit may set late)
+            into_[i] = (heard ? 1 : 0) as byte;
+            asked++;
+        }
+        write_register(nrf24.RF_CH, tuned);
+        start_listening();
+        return asked;
+    }
+
+    /** the chip's registers, to the log: for the bench */
+    def log_registers() {
+        if(!is_chip_ready()) { return; }
+        words : string = "registers:";
+        for(r : long = 0; r <= nrf24.FIFO_STATUS; r++) {
+            words = words + " " + r + "=" + read_register(r);
+        }
+        log.event(tag, words);
+    }
+
+    // ------------------------------------------------------------------ the chip
+
+    /** is the chip still there? one register read, which cannot hang */
+    private def is_chip_ready() : bool {
+        return started && is_chip_connected();
+    }
+
+    private def is_chip_connected() : bool {
+        return read_register(nrf24.SETUP_AW) == 3;
+    }
+
+    private def start_listening() {
+        write_register(nrf24.CONFIG, read_register(nrf24.CONFIG) | nrf24.PRIM_RX);
+        write_register(nrf24.STATUS, nrf24.STATUS_FLAGS);
+        ce!!.set_state(1);
+    }
+
+    private def stop_listening() {
+        ce!!.set_state(0);
+        busy_wait_micros(130);                                    // RX to standby
+        write_register(nrf24.CONFIG, read_register(nrf24.CONFIG) & (0xff ^ nrf24.PRIM_RX));
+    }
+
+    /** RF_SETUP: the slowest rate (250 kbps, the longest range), the power, the LNA on */
+    private def rf_setup_value() : long {
+        return nrf24.RF_DR_LOW | (power_level << 1) | 1;
+    }
+
+    private def read_status() : long {
+        return send_command(nrf24.NOP);
+    }
+
+    /** a one-byte command; the chip's STATUS, which comes back with every command */
+    private def send_command(code: long) : long {
+        out[0] = to_spi_byte(code);
+        spi.transfer(out, into, 1);
+        return into[0] & 0xff;
+    }
+
+    private def read_register(register: long) : long {
+        out[0] = to_spi_byte(nrf24.R_REGISTER | register);
+        out[1] = to_spi_byte(nrf24.NOP);
+        spi.transfer(out, into, 2);
+        return into[1] & 0xff;
+    }
+
+    private def write_register(register: long, value: long) {
+        out[0] = to_spi_byte(nrf24.W_REGISTER | register);
+        out[1] = to_spi_byte(value);
+        spi.transfer(out, into, 2);
+    }
+
+    /** a 5-byte address, in the order written (the chip takes the lowest byte first) */
+    private def write_address(register: long, address: byte[]) {
+        out[0] = to_spi_byte(nrf24.W_REGISTER | register);
+        for(i : long = 0; i < sizeof(address); i++) { out[i + 1] = to_spi_byte(address[i]); }
+        spi.transfer(out, into, sizeof(address) + 1);
+    }
+
+    private static def clamp(value: long, lowest: long, highest: long) : long {
+        return value < lowest ? lowest : value > highest ? highest : value;
+    }
+
+    /** the low 8 bits as the signed number a `char` holds (128 does not wrap to -128 by itself) */
+    private static def to_spi_byte(value: long) : char {
+        low : long = value & 0xff;
+        return (low >= 128 ? low - 256 : low) as char;
+    }
+
+    /** wait a few microseconds: shorter than a thread's sleep can */
+    private static def busy_wait_micros(micros: long) {
+        until := nano_time() + micros * 1000;
+        while(nano_time() < until) { }
+    }
+}
+
+/** the SPI clock between the Pi and the chip: 4 MHz (see the class) */
+const RADIO_SPI_HZ : long = 4000000;
+
+/** where the radio's CE line is wired unless the circuit says otherwise (BCM numbering, as circuit's pins are) */
+const RADIO_CE_PIN : long = 22;
+
+/** the longest a send may take, in milliseconds: a frame with its three resends is over in about ten */
+const SEND_WAIT_MS : long = 20;
+
+/** the two ends listen on each other's sending address: one byte differs */
+const CONTROLLER_ADDRESS : byte[] = new byte[] { 0x1A, 0xCE, 0x2B, 0xCE, 0x5F };
+const DRONE_ADDRESS : byte[] = new byte[] { 0x33, 0xCE, 0x2B, 0xCE, 0x5F };
+
+/** the nRF24L01's commands and registers (datasheet section 8 and 9) */
+class nrf24 {
+    // ---- commands
+    static const R_REGISTER : long = 0x00;
+    static const W_REGISTER : long = 0x20;
+    static const R_RX_PAYLOAD : long = 0x61;
+    static const W_TX_PAYLOAD : long = 0xa0;
+    static const FLUSH_TX : long = 0xe1;
+    static const FLUSH_RX : long = 0xe2;
+    static const NOP : long = 0xff;
+
+    // ---- registers
+    static const CONFIG : long = 0x00;
+    static const EN_AA : long = 0x01;
+    static const EN_RXADDR : long = 0x02;
+    static const SETUP_AW : long = 0x03;
+    static const SETUP_RETR : long = 0x04;
+    static const RF_CH : long = 0x05;
+    static const RF_SETUP : long = 0x06;
+    static const STATUS : long = 0x07;
+    static const RPD : long = 0x09;
+    static const RX_ADDR_P0 : long = 0x0a;
+    static const RX_ADDR_P1 : long = 0x0b;
+    static const TX_ADDR : long = 0x10;
+    static const RX_PW_P0 : long = 0x11;
+    static const RX_PW_P1 : long = 0x12;
+    static const FIFO_STATUS : long = 0x17;
+    static const DYNPD : long = 0x1c;
+    static const FEATURE : long = 0x1d;
+
+    // ---- bits
+    static const EN_CRC : long = 0x08;          // CONFIG
+    static const CRCO : long = 0x04;
+    static const PWR_UP : long = 0x02;
+    static const PRIM_RX : long = 0x01;
+    static const RX_DR : long = 0x40;           // STATUS
+    static const TX_DS : long = 0x20;
+    static const MAX_RT : long = 0x10;
+    static const STATUS_FLAGS : long = 0x70;
+    static const RX_EMPTY : long = 0x01;        // FIFO_STATUS
+    static const RF_DR_LOW : long = 0x20;       // RF_SETUP: 250 kbps
+}

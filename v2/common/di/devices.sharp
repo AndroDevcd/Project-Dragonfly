@@ -1,1 +1,12 @@
-mod ;
+mod common.di;
+
+import (
+    circuit,
+    common.devices,
+    std.di
+)
+
+component hardware {
+    /** the radio's SPI: bus 0, chip select 0, mode 0 (opened when the radio is first made) */
+    single { replaceable<spi_device>() { return new spi_device(0, 0, 0, RADIO_SPI_HZ); } }
+}

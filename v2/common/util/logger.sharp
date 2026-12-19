@@ -1,4 +1,4 @@
-mod util;
+mod common.util;
 
 import (
     std.util,
@@ -30,10 +30,11 @@ import (
  * one begun, so it stays small and each append stays quick (an append rewrites
  * the whole file, so an unbounded log would get slower and slower).
  */
-const LOG_MAX_BYTES := data_size.of_megabytes(50);
+LOG_MAX_BYTES := data_size.of_megabytes(50);
+
 class logger {
-    private path_parts: pair<string, string>;
-    private out : file;
+    private path_parts: pair<string, string> = new pair<string, string>("", "");
+    private out : file = new file(".");
     private path : string;
     writing : atomic_bool = false;
 

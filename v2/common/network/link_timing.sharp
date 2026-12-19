@@ -1,0 +1,20 @@
+mod common.network;
+
+/**
+ * THE TIMING OF A LINK, as radio_link asks for it at every step. Each program
+ * gives its own: the controller's settings_manager answers from the pilot's
+ * settings (link_retry_after_ms ...), so the timing is tuned in the settings
+ * file or from the environment, never in this module.
+ */
+interface link_timing {
+    /** an unacknowledged piece is sent again after this long */
+    def retry_after_ms() : long;
+    /** ... at most this many times; then the message has failed */
+    def max_attempts() : long;
+    /** connected and silent for this long: say "still here" */
+    def heartbeat_ms() : long;
+    /** nothing heard for this long: the connection is lost */
+    def lost_after_ms() : long;
+    /** so one step() never spends forever on a flood of frames */
+    def max_frames_per_step() : long;
+}

@@ -3,3 +3,5 @@ build/
 # the controller keeps what the pilot chose here, beside the program
 settings.prefs
 .idea/
+# what the programs write while they run
+log/

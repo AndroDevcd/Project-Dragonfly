@@ -1,0 +1,72 @@
+mod common.network;
+
+/**
+ * A MESSAGE: what one side says to the other
+ *
+ *      type      what kind of message it is (message_types, below)
+ *      body      its bytes: as many as it needs - the link cuts them into
+ *                frames and puts them together again on the other side
+ *
+ * This is the raw form the link carries. The messages the two programs speak
+ * (set_mode, telemetry ...) each turn themselves into a `message` and back.
+ */
+class message {
+    type : long;
+    body : byte[];
+
+    message(type: long, body: byte[]) {
+        self->type = type;
+        self->body = body;
+    }
+
+    /** a message that is only its kind: no bytes */
+    message(type: long) {
+        self->type = type;
+        body = new byte[0];
+    }
+
+    /** the link's own messages (hello, heartbeat) are never handed to the program */
+    def is_link_internal() : bool {
+        return type < message_types.FIRST_PROGRAM_TYPE;
+    }
+}
+
+/**
+ * THE KINDS OF MESSAGE (one byte on the air). Numbers below 16 belong to the
+ * link itself; the programs' own messages start at 16. A number is never
+ * reused for something else: an old drone must not misread a new controller.
+ *
+ * (Numbers, not an enum: a frame may carry a type this side does not know -
+ * a newer program on the other end - and it must still be carried.)
+ */
+class message_types {
+    // ---- the link's own
+    static const HELLO : long = 1;            // "I am here": opens a connection
+    static const HEARTBEAT : long = 2;        // "still here": sent when nothing else was for a while
+
+    static const FIRST_PROGRAM_TYPE : long = 16;
+
+    // ---- controller -> drone
+    static const SET_MODE : long = 16;        // normal / sport
+    static const STEER : long = 17;           // the sticks
+    static const JAM : long = 18;             // disturb a channel
+    static const SET_CHANNEL : long = 19;     // both move to another radio channel
+
+    // ---- drone -> controller
+    static const TELEMETRY : long = 32;       // altitude, speed, battery
+    static const NOTICE : long = 33;          // a line of text for the pilot
+
+    static def name_of(type: long) : string {
+        when(type) {
+            HELLO -> { return "hello"; }
+            HEARTBEAT -> { return "heartbeat"; }
+            SET_MODE -> { return "set_mode"; }
+            STEER -> { return "steer"; }
+            JAM -> { return "jam"; }
+            SET_CHANNEL -> { return "set_channel"; }
+            TELEMETRY -> { return "telemetry"; }
+            NOTICE -> { return "notice"; }
+            else -> { return "message " + type; }
+        }
+    }
+}

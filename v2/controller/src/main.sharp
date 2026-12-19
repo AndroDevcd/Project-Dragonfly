@@ -1,10 +1,23 @@
 mod main;
 
-/** what the program says (tests/main_tests.sharp checks it) */
-def greeting() : string {
-  return "hello, world!";
-}
+import (
+    circuit,
+    common.util,
+    app,
+    app.util
+)
 
 def main() {
-  println(greeting());
+    inject log : logger;
+    inject settings : settings_manager;
+    log.event("app", "\n==== controller started ====\n");
+
+    try {
+        hardware := controller_hardware(settings.radio_power.peek_value());
+        foreach(note in hardware.rig.notes()) { log.event("hardware", "note: " + note); }
+    } catch (problem: circuit_exception) {
+        log.event("hardware", "the wiring has problems:\n" + problem.get_message());
+    } catch (problem: hardware_exception) {
+        log.event("hardware", problem.get_message());
+    }
 }

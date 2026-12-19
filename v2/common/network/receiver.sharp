@@ -1,0 +1,90 @@
+mod common.network;
+
+import (
+    std.io
+)
+
+/**
+ * THE RECEIVING HALF OF THE LINK: pieces in, whole messages out.
+ *
+ * A reliable message is put together piece by piece, in order, and delivered
+ * once - also when the sender repeats a piece because our acknowledgement was
+ * lost. (The acknowledging itself is the link's: this half sends nothing.)
+ *
+ * A message that is not reliable is thrown away when one of its pieces is
+ * missing: half a telemetry reading is worth nothing, and the next one is
+ * already coming.
+ */
+class link_receiver {
+    private reliable_in := new incoming();
+    private unreliable_in := new incoming();
+    private last_done : long = 0 - 1;             // the number of the last reliable message delivered
+    private arrived := new list<message>();         // complete, not yet handed out by next()
+
+    /** the next complete message that arrived, or null. Each is handed out once. */
+    def next_message() : message? {
+        if(arrived.is_empty()) { return null; }
+        return arrived.pop_first();
+    }
+
+    def reliable_piece(f: frame) {
+        if(f.number == last_done) { return; }                          // the whole message was delivered already
+        if(f.piece == 0 && reliable_in.number != f.number) { reliable_in.start_message(f.number, f.type); }
+        if(reliable_in.number != f.number) { return; }                 // a piece of a message we never saw the start of
+        if(f.piece != reliable_in.expected) { return; }                // a piece we have (sent again), or one out of turn
+
+        reliable_in.append_piece(f.payload);
+        if(!f.is_last()) { return; }
+        last_done = f.number;
+        complete_message(reliable_in);
+    }
+
+    def unreliable_piece(f: frame) {
+        if(f.piece == 0) { unreliable_in.start_message(f.number, f.type); }
+        if(unreliable_in.number != f.number || f.piece != unreliable_in.expected) {
+            unreliable_in.discard();                        // a piece went missing: the rest is worth nothing
+            return;
+        }
+        unreliable_in.append_piece(f.payload);
+        if(f.is_last()) { complete_message(unreliable_in); }
+    }
+
+    private def complete_message(from: incoming) {
+        made := new message(from.type, from.collected_bytes());
+        from.discard();
+        // the link's own messages are not handed to the program
+        if(!made.is_link_internal()) { arrived.add(made); }
+    }
+}
+
+/** a message being put together from its pieces */
+class incoming {
+    number : long = 0 - 1;            // -1: none in progress
+    type : long = 0;
+    expected : long = 0;              // the piece that has to come next
+    private collected := new byte_buffer();
+
+    def start_message(number: long, type: long) {
+        self->number = number;
+        self->type = type;
+        expected = 0;
+        collected.clear();
+    }
+
+    /** the next piece's bytes */
+    def append_piece(payload: byte[]) {
+        for(i : long = 0; i < sizeof(payload); i++) { collected.put_int8(payload[i]); }
+        expected++;
+    }
+
+    def discard() {
+        number = 0 - 1;
+    }
+
+    /** everything collected so far */
+    def collected_bytes() : byte[] {
+        made := new byte[collected.size()];
+        for(i : long = 0; i < sizeof(made); i++) { made[i] = collected.byte_at(i) as byte; }
+        return made;
+    }
+}

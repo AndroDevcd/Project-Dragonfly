@@ -1,0 +1,26 @@
+mod common.network;
+
+/** where a reliable message is: on its way, through, or given up */
+enum delivery_state {
+    pending,
+    delivered,
+    failed
+}
+
+/**
+ * WHAT `send()` GIVES BACK: the message's fate, to ask about later.
+ *
+ *      sent := net.send(mode.to_message());
+ *      ...
+ *      if(sent.is_delivered()) { ... }
+ *      if(sent.has_failed()) { ... }        // a piece was never acknowledged
+ *
+ * The link settles it once - delivered or failed - and never changes it after.
+ */
+class delivery {
+    state : delivery_state = delivery_state.pending;
+
+    def is_pending() : bool { return state == delivery_state.pending; }
+    def is_delivered() : bool { return state == delivery_state.delivered; }
+    def has_failed() : bool { return state == delivery_state.failed; }
+}

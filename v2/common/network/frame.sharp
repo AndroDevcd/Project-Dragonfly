@@ -1,0 +1,109 @@
+mod common.network;
+
+import (
+    common.devices
+)
+
+/**
+ * ONE FRAME ON THE AIR
+ *
+ * The radio carries 32 bytes at a time. A message can be any length, so it is
+ * cut into PIECES and each piece travels in one frame:
+ *
+ *      byte 0      what kind of message this is                (message_types)
+ *      byte 1      flags                                       (below)
+ *      byte 2-3    the message's number: counts up with every message sent
+ *      byte 4-5    which piece of the message this is: 0, 1, 2 ...
+ *      byte 6      how many bytes of the message are in this frame (0 to 25)
+ *      byte 7-31   those bytes
+ *
+ *      a 60-byte message, number 9:
+ *        [type][ RELIABLE       ][9][0][25][ bytes  0 - 24 ]
+ *        [type][ RELIABLE       ][9][1][25][ bytes 25 - 49 ]
+ *        [type][ RELIABLE | LAST][9][2][10][ bytes 50 - 59 ]
+ *
+ * The piece number is 16 bits, so one message can be 65,536 pieces: over 1.6
+ * million bytes. Nothing the drone and its controller say to each other comes
+ * near that - the point is that no message has to be designed around 32 bytes.
+ *
+ * THE FLAGS
+ *      RELIABLE    the sender waits for an acknowledgement of every piece and
+ *                  sends a piece again until it gets one (commands)
+ *      LAST        the last piece: the message is complete
+ *      ACK         not a piece at all: "I got piece N of message M". It
+ *                  carries no bytes.
+ *
+ * A frame that is not RELIABLE is sent once and forgotten (telemetry: the
+ * next one is already on its way, so a lost one is not worth repeating).
+ */
+const FRAME_HEADER_SIZE : long = 7;
+const FRAME_PAYLOAD_SIZE : long = 25;         // FRAME_SIZE - FRAME_HEADER_SIZE
+const MAX_PIECES : long = 65536;
+
+const FLAG_RELIABLE : long = 1;
+const FLAG_LAST : long = 2;
+const FLAG_ACK : long = 4;
+
+class frame {
+    type : long = 0;
+    flags : long = 0;
+    number : long = 0;            // the message's number
+    piece : long = 0;             // which piece of it
+    payload : byte[] = new byte[0];
+
+    def is_reliable() : bool { return (flags & FLAG_RELIABLE) != 0; }
+    def is_last() : bool { return (flags & FLAG_LAST) != 0; }
+    def is_ack() : bool { return (flags & FLAG_ACK) != 0; }
+
+    /** the 32 bytes that go on the air (the rest after the payload is 0) */
+    def encode() : byte[] {
+        bytes := new byte[FRAME_SIZE];
+        size : long = sizeof(payload);
+        bytes[0] = type & 255;
+        bytes[1] = flags & 255;
+        bytes[2] = (number >> 8) & 255;
+        bytes[3] = number & 255;
+        bytes[4] = (piece >> 8) & 255;
+        bytes[5] = piece & 255;
+        bytes[6] = size as byte;
+        for(i : long = 0; i < size; i++) { bytes[FRAME_HEADER_SIZE + i] = payload[i]; }
+        return bytes;
+    }
+
+    /**
+     * A frame from the bytes that came off the air; null when they cannot be
+     * one (too short, or a length that does not fit). The radio checks every
+     * frame against a checksum of its own, so this is about honest mistakes -
+     * another program on the same channel - not about damage.
+     */
+    static def decode(bytes: byte[]) : frame? {
+        if(sizeof(bytes) < FRAME_HEADER_SIZE) { return null; }
+        size : long = bytes[6];
+        if(size > FRAME_PAYLOAD_SIZE || FRAME_HEADER_SIZE + size > sizeof(bytes)) { return null; }
+
+        made := new frame();
+        made.type = bytes[0];
+        made.flags = bytes[1];
+        made.number = read_uint16(bytes, 2);
+        made.piece = read_uint16(bytes, 4);
+        made.payload = new byte[size];
+        for(i : long = 0; i < size; i++) { made.payload[i] = bytes[FRAME_HEADER_SIZE + i]; }
+        return made;
+    }
+
+    /** the 16-bit number at `at`, most significant byte first (widened first: a byte shifted by 8 is 0) */
+    private static def read_uint16(bytes: byte[], at: long) : long {
+        high : long = bytes[at];
+        return (high << 8) | bytes[at + 1];
+    }
+
+    /** the acknowledgement of piece `piece` of message `number` */
+    static def ack_for(type: long, number: long, piece: long) : frame {
+        made := new frame();
+        made.type = type;
+        made.flags = FLAG_ACK;
+        made.number = number;
+        made.piece = piece;
+        return made;
+    }
+}

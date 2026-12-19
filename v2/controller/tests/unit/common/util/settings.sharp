@@ -1,0 +1,184 @@
+mod tests.common.util;
+
+import (
+    std.testing,
+    std.io,
+    std.system,
+    common.util,
+    app.util
+)
+
+tests "settings" {
+        file_sys : mock_disk_hal;
+        vars : mock_environment_hal;
+        log : common.util#logger;
+
+        before_each {
+            file_sys = test_files();
+            vars = test_environment();
+            log = mock<common.util#logger>();
+            provide<common.util#logger>() { return log; };
+        }
+
+        test "with nothing saved every setting has its first value" {
+            settings := settings_manager("config", "dragonfly");
+
+            expect(settings.flight_mode.peek_value() == FLIGHT_NORMAL);
+            expect(settings.dim_screen.is_on() == false);
+            expect(settings.radio_power.peek_value() == 0);
+            expect(settings.utc_offset.peek_value() == 0 - 5);
+            expect(settings.jam_channel.peek_value() == 121);
+            expect(settings.jam_width.peek_value() == 11);
+            verify { log.event(any_text(), any_text()); }.never();
+            expect(file_sys.has("config/dragonfly.json") == false);      // nothing is written until something changes
+        }
+
+        test "a change is saved at once and is there the next time" {
+            settings := settings_manager("config", "dragonfly");
+            expect(settings.radio_power.try_set(3));
+            settings.light_mode.set_enabled(true);
+
+            expect(file_sys.has("config/dragonfly.json"));
+            again := settings_manager("config", "dragonfly");
+            expect(again.radio_power.peek_value() == 3);
+            expect(again.light_mode.is_on());
+            expect(again.jam_channel.peek_value() == 121);
+        }
+
+        test "a value a setting does not allow is refused" {
+            settings := settings_manager("config", "dragonfly");
+
+            expect(settings.radio_power.try_set(9) == false);
+            expect(settings.jam_seconds.try_set(15) == false);           // steps of 10
+            expect(settings.utc_offset.try_set(0 - 13) == false);
+            expect(settings.radio_power.peek_value() == 0);
+            expect(file_sys.has("config/dragonfly.json") == false);
+        }
+
+        test "next goes one step on, and from the highest back to the lowest" {
+            settings := settings_manager("config", "dragonfly");
+
+            settings.jam_seconds.advance();
+            expect(settings.jam_seconds.peek_value() == 10);
+            settings.jam_seconds.try_set(60);
+            settings.jam_seconds.advance();
+            expect(settings.jam_seconds.peek_value() == 0);
+        }
+
+        test "the file is json: numbers, and true / false for a yes or no" {
+            file_sys.put("config/dragonfly.json", "{ \"radio_power\": 2, \"light_mode\": true, \"jam_seconds\": 30 }");
+            settings := settings_manager("config", "dragonfly");
+
+            expect(settings.radio_power.peek_value() == 2);
+            expect(settings.light_mode.is_on());
+            expect(settings.jam_seconds.peek_value() == 30);
+            verify { log.event(any_text(), any_text()); }.never();
+        }
+
+        test "a value in the file that is not allowed, and a name nobody knows, are skipped" {
+            file_sys.put("config/dragonfly.json", "{ \"radio_power\": 9, \"jam_width\": \"wide\", \"from_a_newer_version\": 4, \"jam_channel\": 40 }");
+            settings := settings_manager("config", "dragonfly");
+
+            expect(settings.radio_power.peek_value() == 0);
+            expect(settings.jam_width.peek_value() == 11);
+            expect(settings.jam_channel.peek_value() == 40);
+            verify { log.event(any_text(), any_text()); }.times(2);
+        }
+
+        test "a file that is not json leaves the first values, and says so" {
+            file_sys.put("config/dragonfly.json", "radio_power=3");
+            settings := settings_manager("config", "dragonfly");
+
+            expect(settings.radio_power.peek_value() == 0);
+            verify { log.event(any_text(), any_text()); }.once();
+        }
+
+        test "the environment goes over the file" {
+            file_sys.put("config/dragonfly.json", "{ \"radio_power\": 1 }");
+            vars.put("DRAGONFLY_RADIO_POWER", "3");
+            vars.put("DRAGONFLY_LIGHT_MODE", "on");
+            settings := settings_manager("config", "dragonfly");
+
+            expect(settings.radio_power.peek_value() == 3);
+            expect(settings.light_mode.is_on());
+        }
+
+        test "the link's timing has its first values, and is tuned in the file or from the environment" {
+            first := settings_manager("config", "dragonfly");
+            expect(first.link_retry_after_ms.peek_value() == 40);
+            expect(first.link_max_attempts.peek_value() == 8);
+            expect(first.link_heartbeat_ms.peek_value() == 250);
+            expect(first.link_lost_after_ms.peek_value() == 1500);
+            expect(first.link_max_frames_per_step.peek_value() == 64);
+
+            file_sys.put("config/dragonfly.json", "{ \"link_heartbeat_ms\": 500 }");
+            vars.put("DRAGONFLY_LINK_LOST_AFTER_MS", "3000");
+            vars.put("DRAGONFLY_LINK_MAX_ATTEMPTS", "0");
+            tuned := settings_manager("config", "dragonfly");
+            expect(tuned.link_heartbeat_ms.peek_value() == 500);
+            expect(tuned.link_lost_after_ms.peek_value() == 3000);
+            expect(tuned.link_max_attempts.peek_value() == 8);         // 0 attempts is not allowed: skipped
+            verify { log.event(any_text(), any_text()); }.once();
+        }
+
+        test "a value from the environment that is not allowed is skipped" {
+            vars.put("DRAGONFLY_RADIO_POWER", "lots");
+            vars.put("DRAGONFLY_JAM_CHANNEL", "400");
+            settings := settings_manager("config", "dragonfly");
+
+            expect(settings.radio_power.peek_value() == 0);
+            expect(settings.jam_channel.peek_value() == 121);
+            verify { log.event(any_text(), any_text()); }.times(2);
+        }
+
+        test "a value from the environment is for this run: it is not written to the file" {
+            file_sys.put("config/dragonfly.json", "{ \"radio_power\": 1 }");
+            vars.put("DRAGONFLY_RADIO_POWER", "3");
+            settings := settings_manager("config", "dragonfly");
+            settings.light_mode.set_enabled(true);                 // a save
+
+            vars.remove("DRAGONFLY_RADIO_POWER");
+            again := settings_manager("config", "dragonfly");
+            expect(again.radio_power.peek_value() == 1);           // what the pilot had saved
+            expect(again.light_mode.is_on());
+        }
+
+        test "... until the pilot changes that setting" {
+            vars.put("DRAGONFLY_RADIO_POWER", "3");
+            settings := settings_manager("config", "dragonfly");
+            settings.radio_power.try_set(2);
+
+            vars.remove("DRAGONFLY_RADIO_POWER");
+            again := settings_manager("config", "dragonfly");
+            expect(again.radio_power.peek_value() == 2);
+        }
+
+        test "a save that fails does not stop the controller" {
+            settings := settings_manager("config", "dragonfly");
+            file_sys.fail_writes();
+
+            expect(settings.radio_power.try_set(2));         // the setting changed
+            expect(settings.radio_power.peek_value() == 2);
+            verify { log.event(any_text(), any_text()); }.once();             // ... and the failure is logged
+        }
+
+        test "reset puts every setting back to its first value" {
+            settings := settings_manager("config", "dragonfly");
+            settings.radio_power.try_set(3);
+            settings.jam_channel.try_set(7);
+            settings.reset();
+
+            again := settings_manager("config", "dragonfly");
+            expect(again.radio_power.peek_value() == 0);
+            expect(again.jam_channel.peek_value() == 121);
+        }
+
+        test "a setting is found by its name" {
+            settings := settings_manager("config", "dragonfly");
+
+            expect(settings.find("radio_power")!!.highest == 3);
+            expect(settings.find("no_such_setting") == null);
+            expect(settings.all_settings().size() == 13);
+            expect(settings.jam_width.environment_name() == "DRAGONFLY_JAM_WIDTH");
+        }
+}

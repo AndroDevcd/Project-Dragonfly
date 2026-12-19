@@ -1,0 +1,80 @@
+mod app;
+
+import (
+    circuit,
+    common.devices
+)
+
+/**
+ * THE CONTROLLER'S WIRING: every pin, and the one circuit that uses them.
+ *
+ * This is the one place the hardware is set up. To move something to another
+ * pin, change its number here; to add something, add it to the circuit below.
+ *
+ * NUMBERS ARE GPIO (BCM), as circuit numbers pins - not wiringPi's, which v1
+ * used (v1 -> here: up 28 -> 20, down 29 -> 21, light 27 -> 16, button power
+ * 25 -> 26, sport 0 -> 17). Header positions are in the comments.
+ *
+ * check() runs before any pin is touched and reports EVERY problem at once: a
+ * pin used twice, a pin the LCD's driver holds, a pin an enabled bus owns (SPI0
+ * is GPIO 7 - 11), a pin that is not on the header. Then it opens the devices
+ * in the order they are made here; the radio last, so a radio that does not
+ * answer leaves the rest closed again.
+ */
+
+// ---- the buttons: wired from BUTTON_POWER through the button to the pin, so pressed = high
+const UP_BUTTON_PIN : long = 20;            // phys 38
+const DOWN_BUTTON_PIN : long = 21;          // phys 40
+const BUTTON_POWER_PIN : long = 26;         // phys 37: held high, the 3.3 V the buttons switch
+
+// ---- the sport switch: wired to ground, so on = low (pulled up)
+const SPORT_SWITCH_PIN : long = 17;         // phys 11
+
+// ---- the "connecting" light
+const CONNECTING_LIGHT_PIN : long = 16;     // phys 36
+
+// ---- the radio: SPI0 CE0 (/dev/spidev0.0) and its CE line
+const RADIO_CE : long = 22;                 // phys 15
+
+// ---- the 2" LCD: SPI0 CE1, its other lines held by the kernel's panel-mipi-dbi driver (config.txt)
+const LCD_DC_PIN : long = 25;               // phys 22
+const LCD_RESET_PIN : long = 27;            // phys 13
+const LCD_BACKLIGHT_PIN : long = 18;        // phys 12
+
+class controller_hardware {
+    rig : circuit;
+    excuse up : button;
+    excuse down : button;
+    excuse sport_switch : button;
+    excuse button_power : digital_output_device;
+    excuse connecting_light : led;
+    excuse radio : nrf24_radio;
+
+    /**
+     * Check the wiring and open everything.
+     *
+     * @param radio_power  0 (least) .. 3 (most), the pilot's setting
+     * @throws circuit_exception with every wiring problem, before any pin is touched
+     * @throws hardware_exception when a device does not start (SPI off, the radio does not answer)
+     */
+    controller_hardware(radio_power: long) {
+        rig = circuit.of {
+            kernel_owned_pins("the LCD (panel-mipi-dbi): DC, reset, backlight", LCD_DC_PIN, LCD_RESET_PIN, LCD_BACKLIGHT_PIN);
+
+            button_power = digital_output_device(BUTTON_POWER_PIN);
+            up = button(UP_BUTTON_PIN).pull_down();
+            down = button(DOWN_BUTTON_PIN).pull_down();
+            sport_switch = button(SPORT_SWITCH_PIN);            // pulled up: "pressed" (low) is sport on
+            connecting_light = led(CONNECTING_LIGHT_PIN);
+
+            radio = nrf24_radio(true, radio_power, RADIO_CE);
+        };
+        button_power.on();
+    }
+
+    /** is the sport switch on? */
+    def is_sport_mode_on() : bool { return sport_switch.is_pressed(); }
+
+    /** every pin back, in the reverse order of opening */
+    def close() { rig.close(); }
+}

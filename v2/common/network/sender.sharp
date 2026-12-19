@@ -1,0 +1,138 @@
+mod common.network;
+
+import (
+    common.devices
+)
+
+/**
+ * THE SENDING HALF OF THE LINK: what is waiting to go out, and the frames
+ * that carry it.
+ *
+ * Reliable messages go one at a time, piece by piece (stop and wait): the
+ * current piece is sent again every `retry_after_ms` until it is
+ * acknowledged, and the message fails after `max_attempts`. Messages that are
+ * not reliable go out whole at the next step, once.
+ */
+class link_sender {
+    private device : radio;
+    private reliable := new list<outgoing>();       // the first one is on its way
+    private unreliable := new list<outgoing>();          // sent at the next step
+    private next_number : long;
+
+    spoke_at : long = 0;                          // when a frame was last sent
+    frames_sent : long = 0;
+    resends : long = 0;
+
+    /**
+     * @param first_number  the number on the air of the first message. It is
+     *                      different after every start of the program, so a
+     *                      program that was restarted is not mistaken for one
+     *                      repeating its last message.
+     */
+    link_sender(device: radio, first_number: long) {
+        self->device = device;
+        next_number = first_number & 65535;
+    }
+
+    /** put a message in line; its delivery settles when it is through or given up */
+    def enqueue(m: message, is_reliable: bool) : delivery {
+        if(sizeof(m.body) > MAX_PIECES * FRAME_PAYLOAD_SIZE) {
+            throw new illegal_argument_exception("a message of " + sizeof(m.body) + " bytes is longer than the link can carry ("
+                                                 + (MAX_PIECES * FRAME_PAYLOAD_SIZE) + ")");
+        }
+        made := new outgoing(next_number, m, is_reliable);
+        next_number = (next_number + 1) & 65535;
+        if(is_reliable) { reliable.add(made); }
+        else { unreliable.add(made); }
+        return made.fate;
+    }
+
+    /** how many reliable messages have not been delivered or given up yet */
+    def pending() : long { return reliable.size(); }
+
+    /** is something not reliable waiting to go out at the next step? */
+    def has_unreliable_waiting() : bool { return !unreliable.is_empty(); }
+
+    def transmit_frame(f: frame, now: long) {
+        device.transmit(f.encode());
+        frames_sent++;
+        spoke_at = now;
+    }
+
+    /** send what is due now */
+    def send_due_frames(now: long, retry_after_ms: long, max_attempts: long) {
+        // ---- messages that are not reliable: all their pieces, once
+        while(!unreliable.is_empty()) {
+            out := unreliable.pop_first();
+            for(i : long = 0; i < out.pieces; i++) { transmit_frame(out.frame_for_piece(i), now); }
+        }
+
+        // ---- the reliable message that is on its way: its current piece, when it is due
+        if(reliable.is_empty()) { return; }
+        out := reliable.first();
+        if(out.attempts > 0 && now - out.sent_at < retry_after_ms) { return; }
+        if(out.attempts >= max_attempts) {
+            // given up: the other side did not acknowledge this piece
+            reliable.pop_first();
+            out.fate.state = delivery_state.failed;
+            return;
+        }
+        if(out.attempts > 0) { resends++; }
+        out.attempts++;
+        out.sent_at = now;
+        transmit_frame(out.frame_for_piece(out.piece), now);
+    }
+
+    /** the other side says it has a piece of the message that is on its way */
+    def handle_ack(f: frame) {
+        if(reliable.is_empty()) { return; }
+        out := reliable.first();
+        if(f.number != out.number || f.piece != out.piece) { return; }     // an old acknowledgement, heard twice
+
+        out.piece++;
+        out.attempts = 0;
+        if(out.piece < out.pieces) { return; }
+        reliable.pop_first();
+        out.fate.state = delivery_state.delivered;
+    }
+}
+
+/** a message on its way out, cut into pieces */
+class outgoing {
+    number : long;                    // its number on the air
+    type : long;
+    body : byte[];
+    is_reliable : bool;
+    fate := new delivery();             // what send() handed back
+    piece : long = 0;                 // the piece being sent now
+    pieces : long;
+    attempts : long = 0;              // how often the current piece was sent
+    sent_at : long = 0;               // when it was last sent
+
+    outgoing(number: long, m: message, is_reliable: bool) {
+        self->number = number;
+        type = m.type;
+        body = m.body;
+        self->is_reliable = is_reliable;
+        // (a message without bytes still needs one frame to exist)
+        pieces = (sizeof(body) + FRAME_PAYLOAD_SIZE - 1) / FRAME_PAYLOAD_SIZE;
+        if(pieces == 0) { pieces = 1; }
+    }
+
+    /** the frame of piece `index` */
+    def frame_for_piece(index: long) : frame {
+        made := new frame();
+        made.type = type;
+        made.number = number;
+        made.piece = index;
+        from : long = index * FRAME_PAYLOAD_SIZE;
+        size : long = sizeof(body) - from;
+        if(size > FRAME_PAYLOAD_SIZE) { size = FRAME_PAYLOAD_SIZE; }
+        if(size < 0) { size = 0; }
+        made.payload = new byte[size];
+        for(i : long = 0; i < size; i++) { made.payload[i] = body[from + i]; }
+        if(is_reliable) { made.flags = made.flags | FLAG_RELIABLE; }
+        if(index == pieces - 1) { made.flags = made.flags | FLAG_LAST; }
+        return made;
+    }
+}

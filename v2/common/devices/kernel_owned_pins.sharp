@@ -1,0 +1,50 @@
+mod common.devices;
+
+import (
+    std,
+    circuit
+)
+
+/**
+ * PINS A KERNEL DRIVER HOLDS, put in the circuit so check() knows they are
+ * taken. The program never drives them - the driver does (the LCD's data/
+ * command, reset and backlight lines belong to panel-mipi-dbi) - but a button
+ * or a light put on one by mistake is then a problem check() names, instead of
+ * a pin that fights the screen.
+ *
+ *      kernel_owned_pins("LCD (panel-mipi-dbi): DC, reset, backlight", 25, 27, 18);
+ */
+class kernel_owned_pins base device {
+    private owner : string;
+    private numbers : long[];
+
+    kernel_owned_pins(owner: string, numbers: long...) {
+        self->owner = owner;
+        self->numbers = numbers;
+        kind_ = owner;
+        ready();
+    }
+
+    override def describe() : string { return owner; }
+
+    override def pin_needs() : list<pin_need> {
+        needs := new list<pin_need>();
+        foreach(n in numbers) { needs.add(new pin_need(n, "output", owner)); }
+        return needs;
+    }
+
+    /** marked as held, so a device made later outside the circuit is refused them too; never opened as GPIO */
+    override def open_pins() {
+        foreach(n in numbers) { circuit.pins().reserve(n, owner); }
+    }
+
+    override def close_pins() {
+        foreach(n in numbers) { circuit.pins().release(n); }
+    }
+
+    override def value() : double { return 0; }
+    override def set_value(value: double) {
+        throw new invalid_operation_exception(owner + ": these pins belong to a kernel driver");
+    }
+    override def is_active() : bool { return false; }
+}

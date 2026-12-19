@@ -1,0 +1,291 @@
+mod tests.common.network;
+
+import (
+    std.testing,
+    common.devices,
+    std.io,
+    common.util,
+    common.network
+)
+
+/**
+ * THE LINK, TESTED ON A PC
+ *
+ * Two links talk over two mocked radios: what one transmits the other
+ * receives, unless the test says it is lost. The time is test_time(), moved
+ * by the test. No hardware, no threads, no waiting.
+ */
+
+/** `count` bytes that are easy to check: byte i is i mod 251 */
+def pattern(count: long) : byte[] {
+    bytes := new byte[count];
+    for(i : long = 0; i < count; i++) { bytes[i] = (i % 251) as byte; }
+    return bytes;
+}
+
+def same_bytes(left: byte[], right: byte[]) : bool {
+    if(sizeof(left) != sizeof(right)) { return false; }
+    for(i : long = 0; i < sizeof(left); i++) {
+        if(left[i] != right[i]) { return false; }
+    }
+    return true;
+}
+
+/** the two ends of the air */
+const A : long = 0;                   // "the controller"
+const B : long = 1;                   // "the drone"
+
+/** two links on mocked radios that hear each other, and the time they share */
+class bench {
+    time : mock_time_hal;
+    a : radio_link;
+    b : radio_link;
+
+    private waiting := new list<object>[2];             // the frames each end has yet to receive
+    private sent := new long[2];                      // frames each end transmitted
+    private lose_period := new long[2];               // 0: none; n: every n-th frame an end sends is lost
+    private blocked := new bool[2];
+
+    bench(time: mock_time_hal) {
+        self->time = time;
+        waiting[A] = new list<object>();
+        waiting[B] = new list<object>();
+        a = radio_link(mock_radio_for(A));
+        b = radio_link(mock_radio_for(B));
+    }
+
+    /** a mocked radio for end `side`: what it transmits arrives at the other end, unless lost */
+    private def mock_radio_for(side: long) : radio {
+        made := mock<radio>();
+        given { made.transmit(new byte[0]); }.with_any_arguments().returns_bool {
+            sent[side]++;
+            lost : bool = blocked[side] || (lose_period[side] > 0 && sent[side] % lose_period[side] == 0);
+            if(!lost) { waiting[1 - side].add(it.object_at(0)!!); }
+            return true;
+        };
+        given { made.receive(); }.returns_object {
+            if(waiting[side].is_empty()) { return null; }
+            return waiting[side].pop_first();
+        };
+        return made;
+    }
+
+    /** every `n`-th frame `side` transmits is lost (0: none) */
+    def lose_every(side: long, n: long) { lose_period[side] = n; }
+
+    /** nothing `side` transmits arrives */
+    def set_blocked(side: long, yes: bool) { blocked[side] = yes; }
+
+    /** both sides do their work `rounds` times, `ms` apart */
+    def step_both(rounds: long, ms: long) {
+        for(i : long = 0; i < rounds; i++) {
+            a.step();
+            b.step();
+            time.advance_mills(ms);
+        }
+    }
+
+    def connect() {
+        a.connect();
+        step_both(10, 5);
+    }
+}
+
+tests "frame" {
+    test "a frame comes back as it went out" {
+        f := new frame();
+        f.type = message_types.NOTICE;
+        f.flags = FLAG_RELIABLE | FLAG_LAST;
+        f.number = 40000;
+        f.piece = 513;
+        f.payload = pattern(25);
+
+        back := frame.decode(f.encode());
+        expect(back != null);
+        expect(back!!.type == message_types.NOTICE);
+        expect(back!!.is_reliable() && back!!.is_last() && !back!!.is_ack());
+        expect(back!!.number == 40000);
+        expect(back!!.piece == 513);
+        expect(same_bytes(back!!.payload, f.payload));
+    }
+
+    test "bytes that cannot be a frame are not one" {
+        expect(frame.decode(new byte[3]) == null);                // too short
+        bad := new byte[32];
+        bad[6] = 26;                                                // more than a frame carries
+        expect(frame.decode(bad) == null);
+    }
+}
+
+tests "radio_link" {
+    t : bench;
+
+    before_each {
+        test_files();
+        provide<common.util#logger>() { return mock<common.util#logger>(); };
+        timing := mock<link_timing>();
+        given { timing.retry_after_ms(); }.returns(40);
+        given { timing.max_attempts(); }.returns(8);
+        given { timing.heartbeat_ms(); }.returns(250);
+        given { timing.lost_after_ms(); }.returns(1500);
+        given { timing.max_frames_per_step(); }.returns(64);
+        provide<link_timing>() { return timing; };
+        t = new bench(test_time(1794728417000));
+    }
+
+    test "both start disconnected" {
+        expect(t.a.state() == link_state.disconnected);
+        expect(t.b.state() == link_state.disconnected);
+    }
+
+    test "connecting: both sides are connected, and the hello is not handed to the program" {
+        changes := new list<link_state>();
+        t.b.on_state_changed = { state: link_state -> changes.add(state); };
+        t.connect();
+
+        expect(t.a.is_connected());
+        expect(t.b.is_connected());
+        expect(changes.size() == 1);
+        expect(t.b.next_message() == null);
+    }
+
+    test "a small reliable message is delivered once" {
+        t.connect();
+        sent := t.a.send(new message(message_types.SET_MODE, pattern(1)));
+        expect(sent.is_pending());
+
+        t.step_both(4, 5);
+        expect(sent.is_delivered());
+        got := t.b.next_message();
+        expect(got != null && got!!.type == message_types.SET_MODE && same_bytes(got!!.body, pattern(1)));
+        expect(t.b.next_message() == null);
+    }
+
+    test "a long message travels in many frames, whole and in order" {
+        t.connect();
+        before : long = t.a.frames_sent();
+        sent := t.a.send(new message(message_types.NOTICE, pattern(5000)));
+        t.step_both(260, 1);
+
+        expect(sent.is_delivered());
+        got := t.b.next_message();
+        expect(got != null && same_bytes(got!!.body, pattern(5000)));
+        expect(t.a.frames_sent() - before == 200);                    // 5,000 bytes are 200 frames of 25
+    }
+
+    test "a message without bytes still travels" {
+        t.connect();
+        t.a.send(new message(message_types.SET_MODE));
+        t.step_both(4, 5);
+
+        got := t.b.next_message();
+        expect(got != null && sizeof(got!!.body) == 0);
+    }
+
+    test "lost frames are sent again" {
+        t.connect();
+        t.lose_every(A, 3);                // every third frame the sender transmits disappears
+        sent := t.a.send(new message(message_types.NOTICE, pattern(1000)));
+        t.step_both(400, 10);
+
+        expect(sent.is_delivered());
+        expect(t.a.resends() > 0);
+        got := t.b.next_message();
+        expect(got != null && same_bytes(got!!.body, pattern(1000)));
+        expect(t.b.next_message() == null);
+    }
+
+    test "a lost acknowledgement does not deliver a message twice" {
+        t.connect();
+        t.lose_every(B, 2);               // half of what the RECEIVER says back is lost
+        first := t.a.send(new message(message_types.SET_MODE, pattern(1)));
+        second := t.a.send(new message(message_types.SET_MODE, pattern(2)));
+        t.step_both(200, 10);
+
+        expect(first.is_delivered() && second.is_delivered());
+        one := t.b.next_message();
+        two := t.b.next_message();
+        expect(one != null && same_bytes(one!!.body, pattern(1)));
+        expect(two != null && same_bytes(two!!.body, pattern(2)));
+        expect(t.b.next_message() == null);
+    }
+
+    test "a message that cannot get through fails, and the next one goes on" {
+        t.connect();
+        t.set_blocked(A, true);
+        sent := t.a.send(new message(message_types.SET_MODE, pattern(1)));
+        t.step_both(60, 10);
+
+        expect(sent.has_failed());
+        expect(!sent.is_delivered());
+        expect(t.a.pending() <= 1);               // (at most the hello of a new connection attempt)
+
+        t.set_blocked(A, false);
+        again := t.a.send(new message(message_types.SET_MODE, pattern(1)));
+        t.step_both(60, 10);
+        expect(again.is_delivered());
+    }
+
+    test "telemetry is sent once; one with a frame missing is thrown away" {
+        t.connect();
+        three_frames := new message(message_types.TELEMETRY, pattern(60));     // three frames
+
+        before : long = t.b.frames_sent();
+        t.b.publish(three_frames);
+        t.b.step();
+        t.a.step();
+        whole := t.a.next_message();
+        expect(whole != null && sizeof(whole!!.body) == 60);
+        expect(t.b.frames_sent() - before == 3);
+
+        t.lose_every(B, 2);               // now every second frame is lost
+        t.b.publish(three_frames);
+        t.b.step();
+        t.a.step();
+        expect(t.a.next_message() == null);
+        expect(t.b.resends() == 0);               // it was not sent again
+
+        t.lose_every(B, 0);
+        t.b.publish(new message(message_types.TELEMETRY, pattern(5)));
+        t.b.step();
+        t.a.step();
+        expect(t.a.next_message() != null);               // the next reading arrives
+    }
+
+    test "silence: lost, and found again" {
+        t.connect();
+        seen := new list<link_state>();
+        t.a.on_state_changed = { state: link_state -> seen.add(state); };
+
+        // while both run, heartbeats keep the connection up through a long quiet time
+        t.step_both(400, 10);
+        expect(t.a.is_connected() && t.b.is_connected());
+        expect(seen.is_empty());
+
+        // the drone flies out of range
+        t.set_blocked(A, true);
+        t.set_blocked(B, true);
+        t.step_both(200, 10);
+        expect(t.a.state() == link_state.lost);
+        expect(t.b.state() == link_state.lost);
+
+        // back in range
+        t.set_blocked(A, false);
+        t.set_blocked(B, false);
+        t.step_both(100, 10);
+        expect(t.a.is_connected() && t.b.is_connected());
+        expect(seen.size() == 2 && seen.at(0) == link_state.lost && seen.at(1) == link_state.connected);
+
+        // and a message goes through as before
+        sent := t.a.send(new message(message_types.JAM, pattern(1)));
+        t.step_both(10, 5);
+        expect(sent.is_delivered());
+        expect(t.b.next_message() != null);
+    }
+
+    test "a message longer than the link can carry is refused" {
+        expect_throws<illegal_argument_exception>() {
+            t.a.send(new message(message_types.NOTICE, new byte[MAX_PIECES * FRAME_PAYLOAD_SIZE + 1]));
+        };
+    }
+}

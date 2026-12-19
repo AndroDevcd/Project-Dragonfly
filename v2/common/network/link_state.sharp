@@ -1,0 +1,16 @@
+mod common.network;
+
+/**
+ * THE STATE OF A CONNECTION
+ *
+ *      disconnected --connect()/hello heard--> connected
+ *      connected    --nothing heard for link_lost_after_ms--> lost
+ *      lost         --anything heard--> connected
+ *
+ * `to_string()` gives the name ("connected"), for the log and a status screen.
+ */
+enum link_state {
+    disconnected,
+    connected,
+    lost
+}

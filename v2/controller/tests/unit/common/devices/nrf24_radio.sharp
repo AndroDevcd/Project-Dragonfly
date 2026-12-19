@@ -1,0 +1,202 @@
+mod tests.common.devices;
+
+import (
+    std.testing,
+    circuit,
+    common.util,
+    common.devices
+)
+
+/**
+ * THE nRF24L01 BEHIND A MOCK: a mock<spi_device> whose transfers answer the
+ * way the chip's registers do, so the driver can be checked on a PC - what it
+ * sets up, what it puts on the air, what it reads back.
+ */
+class nrf24_chip_model {
+    spi : spi_device;
+    registers := new long[32];
+    sent := new list<object>();                 // the payloads written with W_TX_PAYLOAD
+    waiting := new list<object>();              // frames the chip has received, for R_RX_PAYLOAD
+    answers : bool = true;                      // false: a chip that is not there (MISO reads 0)
+    tx_addr := new long[5];
+
+    nrf24_chip_model() {
+        spi = mock<spi_device>();
+        given { spi.transfer(new char[0], new char[0], 0); }.with_any_arguments().does {
+            transfer(it.object_at(0) as char[], it.object_at(1) as char[], it.integer_at(2));
+        };
+    }
+
+    private def transfer(out: char[], into: char[], count: long) {
+        for(i : long = 0; i < count; i++) { into[i] = 0; }
+        if(!answers) { return; }
+        code : long = out[0] & 0xff;
+        into[0] = to_spi_byte(read_status());
+        if(code < nrf24.W_REGISTER) {                                       // R_REGISTER
+            into[1] = to_spi_byte(registers[code]);
+        } else if(code < 0x40) {                                            // W_REGISTER
+            register : long = code - nrf24.W_REGISTER;
+            value : long = out[1] & 0xff;
+            if(register == nrf24.STATUS) { registers[register] = registers[register] & (0xff ^ value); }   // written 1 clears
+            else if(register == nrf24.TX_ADDR) { for(i : long = 0; i < 5; i++) { tx_addr[i] = out[i + 1] & 0xff; } }
+            else { registers[register] = value; }
+        } else if(code == nrf24.W_TX_PAYLOAD) {
+            payload := new byte[count - 1];
+            for(i : long = 1; i < count; i++) { payload[i - 1] = (out[i] & 0xff) as byte; }
+            sent.add(payload);
+            registers[nrf24.STATUS] = registers[nrf24.STATUS] | nrf24.TX_DS;     // "sent" at once
+        } else if(code == nrf24.R_RX_PAYLOAD) {
+            frame := waiting.pop_first() as byte[];
+            for(i : long = 1; i < count; i++) { into[i] = to_spi_byte(frame[i - 1]); }
+        }
+    }
+
+    private def read_status() : long { return registers[nrf24.STATUS]; }
+
+    /** FIFO_STATUS as the chip would say it: RX_EMPTY while nothing waits */
+    def update_fifo_status() {
+        registers[nrf24.FIFO_STATUS] = waiting.is_empty() ? nrf24.RX_EMPTY : 0;
+    }
+
+    /** a frame arrives over the air */
+    def receive_over_air(frame: byte[]) {
+        waiting.add(frame);
+        update_fifo_status();
+    }
+
+    private static def to_spi_byte(value: long) : char {
+        low : long = value & 0xff;
+        return (low >= 128 ? low - 256 : low) as char;
+    }
+}
+
+def test_frame_starting_at(first: long) : byte[] {
+    made := new byte[FRAME_SIZE];
+    for(i : long = 0; i < FRAME_SIZE; i++) { made[i] = ((first + i) & 0xff) as byte; }
+    return made;
+}
+
+tests "nrf24_radio" {
+    pins : mock_pin_factory;
+    air : nrf24_chip_model;
+
+    before_each {
+        pins = test_pins().enable_spi();
+        provide<common.util#logger>() { return mock<common.util#logger>(); };
+        air = new nrf24_chip_model();
+        air.update_fifo_status();
+        provide<spi_device>() { return air.spi; };
+    }
+
+    test "a chip that does not answer throws, and says what to check" {
+        air.answers = false;
+
+        expect_throws<hardware_exception>() { nrf24_radio(true, 0); };
+    }
+
+    test "with SPI off the radio says to switch it on, and leaves CE alone" {
+        pins.reset();
+        provide<pin_factory>() { return new mock_pin_factory() as pin_factory; };
+
+        expect_throws<hardware_exception>() { nrf24_radio(true, 0); };
+        expect(circuit.pins().holder(RADIO_CE_PIN) == "");
+    }
+
+    test "the radio holds its CE pin, and gives it back powered down when closed" {
+        radio := nrf24_radio(true, 0);
+        expect(pins.holder(RADIO_CE_PIN) != "");
+
+        radio.close();
+        expect(pins.holder(RADIO_CE_PIN) == "");
+        expect((air.registers[nrf24.CONFIG] & nrf24.PWR_UP) == 0);
+    }
+
+    test "CE can be wired to another pin" {
+        nrf24_radio(true, 0, 5);
+
+        expect(pins.mock(5).state() == 1);
+        expect(pins.holder(RADIO_CE_PIN) == "");
+    }
+
+    test "it starts powered up and listening, on the home channel at 250 kbps" {
+        nrf24_radio(true, 0);
+
+        expect(air.registers[nrf24.CONFIG] == (nrf24.EN_CRC | nrf24.CRCO | nrf24.PWR_UP | nrf24.PRIM_RX));
+        expect(air.registers[nrf24.RF_CH] == RADIO_CHANNEL);
+        expect(air.registers[nrf24.RF_SETUP] == (nrf24.RF_DR_LOW | 1));       // 250 kbps, least power, LNA on
+        expect(air.registers[nrf24.SETUP_RETR] == 0x23);
+        expect(air.registers[nrf24.RX_PW_P1] == FRAME_SIZE);
+        expect(pins.mock(RADIO_CE_PIN).state() == 1);                          // CE high: listening
+    }
+
+    test "the controller sends to the drone's address" {
+        nrf24_radio(true, 0);
+        for(i : long = 0; i < 5; i++) { expect(air.tx_addr[i] == DRONE_ADDRESS[i]); }
+    }
+
+    test "the drone sends to the controller's address" {
+        nrf24_radio(false, 0);
+        for(i : long = 0; i < 5; i++) { expect(air.tx_addr[i] == CONTROLLER_ADDRESS[i]); }
+    }
+
+    test "a frame is put on the air, and the radio listens again after" {
+        radio := nrf24_radio(true, 0);
+        frame := test_frame_starting_at(7);
+
+        expect(radio.transmit(frame));
+        expect(air.sent.size() == 1);
+        sent := air.sent.at(0) as byte[];
+        for(i : long = 0; i < FRAME_SIZE; i++) { expect(sent[i] == frame[i]); }
+        expect((air.registers[nrf24.CONFIG] & nrf24.PRIM_RX) != 0);
+        expect(pins.mock(RADIO_CE_PIN).state() == 1);
+    }
+
+    test "a short frame is padded to 32 bytes" {
+        radio := nrf24_radio(true, 0);
+        radio.transmit(new byte[] { 1, 2, 3 });
+
+        sent := air.sent.at(0) as byte[];
+        expect(sizeof(sent) == FRAME_SIZE);
+        expect(sent[2] == 3 && sent[3] == 0);
+    }
+
+    test "nothing arrived: receive gives null" {
+        radio := nrf24_radio(true, 0);
+
+        expect(radio.receive() == null);
+    }
+
+    test "a frame that arrived is handed over once" {
+        radio := nrf24_radio(true, 0);
+        air.receive_over_air(test_frame_starting_at(40));
+
+        got := radio.receive();
+        expect(got != null);
+        for(i : long = 0; i < FRAME_SIZE; i++) { expect(got!![i] == test_frame_starting_at(40)[i]); }
+        air.update_fifo_status();
+        expect(radio.receive() == null);
+    }
+
+    test "power and channel are kept within what the chip has" {
+        radio := nrf24_radio(true, 0);
+
+        radio.set_power(3);
+        expect(air.registers[nrf24.RF_SETUP] == (nrf24.RF_DR_LOW | (3 << 1) | 1));
+        radio.set_power(9);
+        expect(air.registers[nrf24.RF_SETUP] == (nrf24.RF_DR_LOW | (3 << 1) | 1));
+
+        radio.set_channel(40);
+        expect(air.registers[nrf24.RF_CH] == 40 && radio.current_channel() == 40);
+        radio.set_channel(126);
+        expect(radio.current_channel() == 40);
+    }
+
+    test "a radio unplugged while running sends nothing and hears nothing" {
+        radio := nrf24_radio(true, 0);
+        air.answers = false;
+
+        expect(radio.transmit(test_frame_starting_at(1)) == false);
+        expect(radio.receive() == null);
+        expect(air.sent.is_empty());
+    }
+}
