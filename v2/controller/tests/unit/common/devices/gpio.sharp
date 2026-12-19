@@ -1,0 +1,13 @@
+mod ;
+
+import (
+    std.testing
+)
+
+def gpio() {
+    tests("gpio") {
+        test("one and one is two") {
+            expect(1 + 1).should_be(2);
+        };
+    };
+}

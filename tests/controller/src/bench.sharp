@@ -1,0 +1,94 @@
+mod tests;
+
+import ( std, std.testing, link, link.hardware, link.messages, controller, controller.gui );
+
+/**
+ * THE CONTROLLER ON A TEST BENCH
+ *
+ * The real controller_app on fake hardware - a radio in memory, pins the test
+ * sets, a clock the test moves - with "the drone" as a second link on the
+ * other end of the radio. Making a bench also hands its controller to whatever
+ * asks for one in this test: a screen's model, a screen (controller/src/gui/wiring.sharp).
+ *
+ *      test("the clock is the pilot's time") {
+ *          b := new bench();
+ *          b.time_is(9, 41);
+ *          expect(new flight_viewmodel().clock()).should_be("09:41");
+ *      };
+ *
+ *      ui_test("the status bar shows it") {
+ *          b := new bench();
+ *          b.time_is(9, 41);
+ *          nav := navigator();
+ *          set_content { flight_screen(nav); };
+ *          on_tag("clock").should_say("09:41");
+ *
+ *          b.time_is(9, 42);
+ *          idle();                                 // the screen is built again from the new state
+ *          on_tag("clock").should_say("09:42");
+ *      };
+ *
+ * NOTHING MOVES BY ITSELF. There is no timer here: the controller does a step
+ * when the test says so (step, run, time_is, connect, send_telemetry all step
+ * it), and what a step works out is in the states at once. On a screen that
+ * is already up, idle() then lets it build again.
+ */
+class bench {
+    air := new radio_pair();
+    time := new fake_clock();
+    pins := new fake_gpio();
+    saved := new memory_store();
+    buttons := new button_router();         // press them: b.buttons.select()
+    app : controller_app;
+    drone : radio_link;                     // the other end
+
+    bench() {
+        time.advance(100000);
+        devices := new controller_devices(air.first, time, pins, saved);
+        devices.channels = air.first;
+        devices.tuning = air.first;
+        devices.jammer = air.first;
+        app = new controller_app(devices);
+        app.chosen.utc_offset = 0;          // the clock shows the fake clock's own time of day
+        drone = new radio_link(air.second, time);
+
+        made := app;
+        router := buttons;
+        provide<controller_app>() { return made; };
+        provide<button_router>() { return router; };
+    }
+
+    /** one step of the controller and of the drone's end of the link */
+    def step() {
+        app.step();
+        drone.step();
+    }
+
+    /** `rounds` steps, `ms` milliseconds of the fake clock after each */
+    def run(rounds: _int64, ms: _int64) {
+        for(i : _int64 = 0; i < rounds; i++) {
+            step();
+            time.advance(ms);
+        }
+    }
+
+    /** the fake clock is moved FORWARD to this time of day, and the controller notices */
+    def time_is(hours: _int64, minutes: _int64) {
+        day : _int64 = 24 * 60 * 60000;
+        wanted : _int64 = (hours * 60 + minutes) * 60000;
+        ahead : _int64 = (wanted - time.now_ms() % day + day) % day;
+        time.advance(ahead);
+        step();
+    }
+
+    /** the two ends find each other */
+    def connect() {
+        run(5, 20);
+    }
+
+    /** the drone says how it is doing */
+    def send_telemetry(altitude: _int64, speed: _int64, battery: _int64, mode: _int64) {
+        drone.publish(new telemetry(altitude, speed, battery, mode).to_message());
+        run(4, 20);
+    }
+}

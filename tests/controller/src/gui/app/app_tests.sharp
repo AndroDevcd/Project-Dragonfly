@@ -1,0 +1,68 @@
+mod tests.gui.app;
+
+import ( std, std.testing, std.guikit.*, link.messages, controller, controller.gui, tests );
+
+/**
+ * THE WHOLE GUI, as the programs start it: the root with its heartbeat, the
+ * screens behind the navigator, and the on-screen stand-ins for the two
+ * buttons. Time passes on the test's clock (advance), and the root's timer
+ * steps the controller as it does on the Pi.
+ */
+def app_tests() {
+    tests("app") {
+        ui_test("the heartbeat steps the controller, and the screen follows") {
+            b := new bench();
+            b.time_is(9, 41);
+            show_app(b);
+
+            advance(0.2);
+            on_tag("clock").should_say("09:41");
+
+            advance(1);                                 // the two ends find each other while the app runs
+            b.drone.publish(new telemetry(120, 42, 3, MODE_NORMAL).to_message());
+            advance(0.5);
+            on_text("42").should_exist();
+            on_text("1.20").should_exist();
+        };
+
+        ui_test("the buttons drive the screen in front, and a setting changed there shows at once") {
+            b := new bench();
+            show_app(b);
+            advance(0.2);
+
+            on_text("SELECT").click();                  // on the flight screen: opens the settings
+            on_text("Settings").should_exist();
+            on_text("dark").should_exist();
+
+            on_text("SELECT").click();                  // the highlight starts on "Theme"
+            on_text("light").should_exist();
+            expect(b.app.chosen.light_mode.peek()).should_be(1);
+
+            on_text("BACK").click();
+            on_tag("clock").should_exist();             // the flight screen again
+        };
+
+        ui_test("a value picked on the picker screen is the setting") {
+            b := new bench();
+            show_app(b);
+            advance(0.2);
+
+            on_text("SELECT").click();                  // settings
+            on_text("DOWN").click();                    // Screen
+            on_text("DOWN").click();                    // Radio power
+            on_text("SELECT").click();                  // its picker, over the settings
+            on_text("Save").should_exist();
+
+            on_text("UP").click();                      // 0 -> 1
+            on_text("SELECT").click();                  // save, back to the settings
+            on_text("Settings").should_exist();
+            expect(b.app.chosen.radio_power.peek()).should_be(1);
+        };
+    };
+}
+
+/** the app's root on the test's screen, with the drone's end of the link and the fake clock moved on at every beat */
+def show_app(b: bench) {
+    screen_size(320, 300);
+    set_content(new controller_app_root(b.app, 1, { -> b.drone.step(); b.time.advance(30); }));
+}

@@ -1,0 +1,59 @@
+mod tests.util;
+
+import (
+    std.testing,
+    tests.unit,
+    std.time,
+    std.io,
+    common.util
+)
+
+def logger_tests() {
+    tests("logger") {
+        epoch: _int64 = 1794728417000; //  Sunday, November 15, 2026 at 7:40:17 AM
+        time: mock_time_hal;
+        file_sys : mock_disk_hal;
+
+        before_each {
+            time = test_time(epoch);
+            file_sys = test_files();
+        }
+
+        test("logger file is created successfully") {
+            expect(date_time.now_ms() == epoch);
+            log := logger("log", "foo");
+
+            log.event("test_tag", "test message");
+            expect(file_sys.has("log/11-15-26-07-40-17_foo.log"));
+        };
+
+        test("failed directory creation prevents logging") {
+            file_sys.fail_writes();
+            log := logger("log", "foo");
+
+            expect(log.writing == false);
+        }
+
+        test("failed file write stops logger events") {
+            log := subject<logger>("log", "foo");
+
+            expect(log.writing == true);
+            expect(file_sys.has("log/11-15-26-07-40-17_foo.log"));
+
+            log_data := file_sys.read("log/11-15-26-07-40-17_foo.log");
+            expect_true(log_data == null);
+
+            file_sys.fail_writes();
+            log.event("test_tag", "test message");
+
+            expect(log.writing.read() == false);            // it stopped logging
+            expect(file_sys.paths().size() == 1);           // reset() would have made a second file
+            file_sys.stop_failing();
+            log.writing = true;
+
+            log.event("test_tag", "test message");
+            log_data = file_sys.read("log/11-15-26-07-40-17_foo.log");
+            expect(log_data == "[11-15-26 07:40:17.000] [test_tag] test message\n");
+        }
+    };
+}

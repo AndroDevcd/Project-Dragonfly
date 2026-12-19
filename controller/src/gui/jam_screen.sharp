@@ -10,6 +10,7 @@ import ( std.guikit.* );
  * one. When the countdown reaches zero the screen returns on its own.
  */
 class jam_screen base nav_screen {
+    private model := model_of<jam_viewmodel>();
     private leaving : _int64 = 0;
 
     jam_screen(nav: navigator) {
@@ -18,7 +19,7 @@ class jam_screen base nav_screen {
     }
 
     private def check_done() {
-        if(leaving == 0 && model.jamming.value == 0) {
+        if(leaving == 0 && !model.is_jamming()) {
             leaving = 1;
             back();
         }
@@ -28,12 +29,12 @@ class jam_screen base nav_screen {
         t := gui.current_theme();
         begin();                                        // the buttons do nothing here: the flood owns them
         return column(modifier().fill().background(t.background).padding(8)) {
-            top_strip("Jamming", model.clock.value);
+            top_strip("Jamming", model.clock());
             spacer();
             column(modifier().fill_width()) {
-                text("channel " + model.controller().jam_channel()).size(13).dim();
-                text("" + model.jam_left.value + "s").size(48).bold().color(t.danger);
-                text("" + model.jam_low.value + " - " + model.jam_high.value).size(12).dim();
+                text("channel " + model.channel()).size(13).dim();
+                text("" + model.seconds_left() + "s").size(48).bold().color(t.danger);
+                text(model.band()).size(12).dim();
             }.gap(6).align(ALIGN_CENTER);
             spacer();
             text("press a button on the controller to stop").size(11).dim();

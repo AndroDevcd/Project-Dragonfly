@@ -15,6 +15,7 @@ import ( std, link, link.hardware, link.protocol, link.messages, controller.inpu
  *      3. the connection is judged              state, signal bars, the light
  *      4. the settings are carried out          the flight mode is sent until the drone has it
  *      5. the buttons are read                  kept for whoever asks (next_button)
+ *      6. what was worked out is published      the states of `state` that a screen shows
  *
  * Nothing waits and there are no threads: the old controller needed four
  * (ui, io, net, default) and locks between them because every part sat in a
@@ -22,10 +23,12 @@ import ( std, link, link.hardware, link.protocol, link.messages, controller.inpu
  *
  * THERE IS NO DRAWING HERE. This object only knows things - `state` (what the
  * drone said and how the link is), `chosen` (the settings) - and does things
- * when asked (change_channel, start_jam). The SCREEN is a separate guikit app
- * (controller/src/gui): it steps this object on a timer, reads `state`, and
- * calls these methods. The old controller drew its own pixels; this one does
- * not, so the same logic runs behind a 320x240 GUI, a test, or the simulator.
+ * when asked (change_channel, start_jam). What it knows is kept in STATES
+ * (controller_state.sharp, settings.sharp), written here and nowhere else; the
+ * SCREEN is a separate guikit app (controller/src/gui) whose screens show
+ * those states through their models and call these methods. Something else
+ * steps this object - a timer in the program (gui/loop.sharp), a test by
+ * hand - so the same logic runs behind a 320x240 GUI, a test, or the simulator.
  */
 const LIGHT_BLINK_MS : _int64 = 500;            // the connecting light: half a second on, half off
 const NOTICE_SHOWN_MS : _int64 = 4000;
@@ -133,7 +136,11 @@ class controller_app {
 
     def step() {
         steps++;
-        now : _int64 = devices.time.now_ms();
+        work(devices.time.now_ms());
+        publish();
+    }
+
+    private def work(now: _int64) {
 
         // WHILE JAMMING, nothing else is allowed to touch the radio. There is one radio: the
         // scanner's sense() hops it across channels to listen, and the link sends and receives on
@@ -180,6 +187,28 @@ class controller_app {
     }
 
     /**
+     * WHAT WAS WORKED OUT, into the states a screen shows: the answers of the questions below
+     * (is a mode on its way? which channel? how long does the jam still run?). Only what is new is
+     * assigned, so a screen is built again when something it shows changed and at no other time.
+     */
+    private def publish() {
+        put(state.mode_pending, mode_is_pending() ? 1 : 0);
+        put(state.channel, channel());
+        put(state.channel_pending, channel_is_pending() ? 1 : 0);
+        put(state.channel_wanted, channel_wanted);
+        put(state.can_change_channel, can_change_channel() ? 1 : 0);
+
+        put(state.jamming, is_jamming() ? 1 : 0);
+        put(state.jam_channel, jam_on_channel);
+        put(state.jam_left, jam_seconds_left());
+        put(state.jam_low, jam_low());
+        put(state.jam_high, jam_high());
+
+        // about five times a second while the channels are scanned: the spectrum is drawn again
+        if(scanner != null && steps % 6 == 0) { state.scan_tick.value = state.scan_tick.peek() + 1; }
+    }
+
+    /**
      * The physical SPORT switch is the flight mode: drive `chosen.flight_mode` from it every step,
      * so the badge, the settings line and the drone all follow the switch. change_flight_mode only
      * writes to the settings file on an actual change, so this is cheap to call each turn.
@@ -191,7 +220,7 @@ class controller_app {
             note(on ? "sport mode: ON" : "sport mode: off");
         }
         wanted : _int64 = on ? MODE_SPORT : MODE_NORMAL;
-        if(chosen.flight_mode != wanted) { chosen.change_flight_mode(wanted); }
+        if(chosen.flight_mode.peek() != wanted) { chosen.change_flight_mode(wanted); }
     }
 
     // ------------------------------------------------------------------ 2. what the drone said
@@ -204,16 +233,16 @@ class controller_app {
             if(m.type == message_types.TELEMETRY) {
                 reading := telemetry.from_message(m);
                 if(reading == null) { continue; }
-                state.has_telemetry = true;
-                state.altitude_cm = reading!!.altitude_cm;
-                state.speed_cm_s = reading!!.speed_cm_s;
-                state.battery = reading!!.battery;
-                state.drone_mode = reading!!.mode;
+                put(state.has_telemetry, 1);
+                put(state.altitude, reading!!.altitude_cm);
+                put(state.speed, reading!!.speed_cm_s);
+                put(state.battery, reading!!.battery);
+                put(state.drone_mode, reading!!.mode);
                 telemetry_at = now;
             } else if(m.type == message_types.NOTICE) {
                 told := notice.from_message(m);
                 if(told == null) { continue; }
-                state.notice_text = told!!.text;
+                put_text(state.notice, told!!.text);
                 state.notice_level = told!!.level;
                 state.notice_until = now + NOTICE_SHOWN_MS;
             }
@@ -223,7 +252,7 @@ class controller_app {
     // ------------------------------------------------------------------ 3. the connection
 
     private def judge_connection(now: _int64) {
-        state.link_state = net.state();
+        put(state.link, net.state());
 
         conn : _int64 = net.is_connected();
         if(conn != logged_connected) {
@@ -242,12 +271,12 @@ class controller_app {
                 else if(age < 1000) { bars = 2; }
             }
         } else {
-            state.has_telemetry = false;        // old numbers are not shown as if they were current
+            put(state.has_telemetry, 0);        // old numbers are not shown as if they were current
         }
-        state.signal = bars;
+        put(state.signal, bars);
 
         if(state.notice_until > 0 && now >= state.notice_until) {
-            state.notice_text = "";
+            put_text(state.notice, "");
             state.notice_until = 0;
         }
 
@@ -256,7 +285,7 @@ class controller_app {
         minutes : _int64 = now / 60000;
         minutes = minutes + chosen.utc_offset * 60;
         minutes = ((minutes % 1440) + 1440) % 1440;
-        state.clock_text = clock_text_of(minutes);
+        put_text(state.clock, clock_text_of(minutes));
 
         // the light: steady while connected, blinking while looking for the drone
         lit : _int64 = true;
@@ -271,9 +300,9 @@ class controller_app {
 
     private def carry_out_settings() {
         // the radio's power: told to the hardware when it changes
-        if(chosen.radio_power != power_set && devices.tuning != null) {
-            devices.tuning!!.set_power(chosen.radio_power);
-            power_set = chosen.radio_power;
+        if(chosen.radio_power.peek() != power_set && devices.tuning != null) {
+            devices.tuning!!.set_power(chosen.radio_power.peek());
+            power_set = chosen.radio_power.peek();
             note("radio power: " + power_set);
         }
 
@@ -296,8 +325,8 @@ class controller_app {
             }
             return;
         }
-        if(mode_sent != chosen.flight_mode) {
-            mode_wanted = chosen.flight_mode;
+        if(mode_sent != chosen.flight_mode.peek()) {
+            mode_wanted = chosen.flight_mode.peek();
             mode_message = net.send(new set_mode(mode_wanted).to_message());
             note("flight mode: sending " + mode_wanted);
         }
@@ -305,7 +334,7 @@ class controller_app {
 
     /** true while the drone has not acknowledged the flight mode that is chosen */
     def mode_is_pending() : _int64 {
-        return mode_sent != chosen.flight_mode;
+        return mode_sent != chosen.flight_mode.peek();
     }
 
     // ------------------------------------------------------------------ 5. the buttons
@@ -351,11 +380,12 @@ class controller_app {
     def start_jam() : _int64 {
         at : _int64 = now_ms();
         if(devices.jammer == null) { tell("this radio cannot jam", at); return false; }
-        if(chosen.jam_seconds <= 0) { tell("jam is off: set a time in settings", at); return false; }
-        jam_on_channel = chosen.jam_channel;
-        if(devices.jammer!!.jam_begin(jam_on_channel, chosen.jam_width) == 0) { tell("the radio would not jam", at); return false; }
-        jam_until = at + chosen.jam_seconds * 1000;
-        note("jam: start on channel " + jam_on_channel + " +/-" + chosen.jam_width + " for " + chosen.jam_seconds + "s");
+        if(chosen.jam_seconds.peek() <= 0) { tell("jam is off: set a time in settings", at); return false; }
+        jam_on_channel = chosen.jam_channel.peek();
+        if(devices.jammer!!.jam_begin(jam_on_channel, chosen.jam_width.peek()) == 0) { tell("the radio would not jam", at); return false; }
+        jam_until = at + chosen.jam_seconds.peek() * 1000;
+        note("jam: start on channel " + jam_on_channel + " +/-" + chosen.jam_width.peek() + " for " + chosen.jam_seconds.peek() + "s");
+        publish();                          // the jam screen opens now: it shows a jam that is running
         return true;
     }
 
@@ -373,12 +403,12 @@ class controller_app {
 
     /** the band a jam covers: the centre and the chosen width each side, kept on the dial (0 .. 125) */
     def jam_low() : _int64 {
-        low : _int64 = jam_on_channel - chosen.jam_width;
+        low : _int64 = jam_on_channel - chosen.jam_width.peek();
         if(low < 0) { low = 0; }
         return low;
     }
     def jam_high() : _int64 {
-        high : _int64 = jam_on_channel + chosen.jam_width;
+        high : _int64 = jam_on_channel + chosen.jam_width.peek();
         if(high > 125) { high = 125; }
         return high;
     }
@@ -442,10 +472,16 @@ class controller_app {
 
     /** a line for the pilot at the bottom of the screen, for a few seconds */
     def tell(text: string, now: _int64) {
-        state.notice_text = text;
+        put_text(state.notice, text);
         state.notice_level = NOTICE_INFO;
         state.notice_until = now + NOTICE_SHOWN_MS;
         note(text);
+    }
+
+    /** the pilot has read the line: take it away now, not when its time is up */
+    def dismiss_notice() {
+        put_text(state.notice, "");
+        state.notice_until = 0;
     }
 
     // ------------------------------------------------------------------ 7. what a console can ask

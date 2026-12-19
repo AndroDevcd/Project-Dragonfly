@@ -1,6 +1,6 @@
 mod controller.gui;
 
-import ( std, std.guikit.* );
+import ( std, std.guikit.*, controller );
 
 /**
  * THE WHOLE GUI: the navigator, the list of screens, and - when virtualization
@@ -17,18 +17,38 @@ const SCREEN_H : _int64 = 240;
 const BUTTON_BAR_H : _int64 = 60;
 const FRAME_RATE : _int64 = 30;         // the most frames the GUI paints in a second (gui.frame_rate)
 
-/** the window height to open: taller when the virtual buttons are shown */
-def window_height() : _int64 {
-    if(controller_host.virtual == 1) { return SCREEN_H + BUTTON_BAR_H; }
+const HEARTBEAT : decimal = 0.03;       // seconds between two steps of the controller (loop.sharp)
+
+/** the window height to open: taller when the on-screen buttons are shown */
+def window_height(on_screen_buttons: _int64) : _int64 {
+    if(on_screen_buttons == 1) { return SCREEN_H + BUTTON_BAR_H; }
     return SCREEN_H;
 }
 
 class controller_app_root base composable {
     private nav := navigator();
-    private model := gui.shared_model_of<controller_model>();
+    inject buttons : button_router;
+    private loop : controller_loop;
+    private on_screen_buttons : _int64;
+
+    /**
+     * @param app                   the controller the screens show and drive: every screen's model
+     *                              gets this one (wiring.sharp)
+     * @param on_screen_buttons     1: draw stand-ins for the two hardware buttons under the display,
+     *                              to drive the UI with a mouse on a PC. 0: the real panel, driven
+     *                              by the GPIO buttons - no bar
+     * @param world                 extra work before each step of the controller (the simulator
+     *                              moves its drone and its pretend air on); null for none
+     */
+    controller_app_root(app: controller_app, on_screen_buttons: _int64, world: ()()?) {
+        running_controller.app = app;
+        self->on_screen_buttons = on_screen_buttons;
+        loop = new controller_loop(app, buttons, world);
+        every(HEARTBEAT, { -> loop.tick(); });          // for as long as the window is up
+    }
 
     override def build() : element {
-        v : _int64 = controller_host.virtual;
+        v : _int64 = on_screen_buttons;
         return column(modifier().fill()) {
             screens(nav, to_flight(), screen_box(v)) {
                 screen<to_flight>()   { flight_screen(nav); };
@@ -51,10 +71,10 @@ class controller_app_root base composable {
     private def button_bar() : element {
         t := gui.current_theme();
         return row(modifier().fill_width().height(BUTTON_BAR_H).background(t.surface).padding(8)) {
-            vbutton("UP", { -> model.do_up(); });
-            vbutton("DOWN", { -> model.do_down(); });
-            vbutton("SELECT", { -> model.do_select(); });
-            vbutton("BACK", { -> model.do_back(); });
+            vbutton("UP", { -> buttons.up(); });
+            vbutton("DOWN", { -> buttons.down(); });
+            vbutton("SELECT", { -> buttons.select(); });
+            vbutton("BACK", { -> buttons.back(); });
         }.gap(8).align(ALIGN_CENTER);
     }
 

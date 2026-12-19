@@ -1,0 +1,42 @@
+mod controller.gui;
+
+import ( std, std.guikit.*, controller, link.messages );
+
+/**
+ * THE SETTINGS SCREEN'S VIEW MODEL: what stands on the right of each line, and the
+ * two lines that change at a press (screen_viewmodel.sharp says what a view model is).
+ * The other settings are changed on the picker screen (picker_viewmodel.sharp).
+ */
+class settings_viewmodel base screen_viewmodel {
+    /** "sport" - with a star while the drone has not acknowledged it */
+    def mode_value() : string {
+        name : string = flight_mode_name(app.chosen.flight_mode.value);
+        if(app.state.mode_pending.value == 1) { return name + " *"; }
+        return name;
+    }
+
+    def theme_value() : string { return app.chosen.light_mode.value == 1 ? "light" : "dark"; }
+    def screen_value() : string { return app.chosen.dim_screen.value == 1 ? "dim" : "bright"; }
+    def power_value() : string { return "" + app.chosen.radio_power.value; }
+
+    /** "121", or "121 > 76" while a move is on its way */
+    def channel_value() : string {
+        if(app.state.channel_pending.value == 1) { return "" + app.state.channel.value + " > " + app.state.channel_wanted.value; }
+        return "" + app.state.channel.value;
+    }
+
+    def jam_value() : string {
+        seconds : _int64 = app.chosen.jam_seconds.value;
+        if(seconds <= 0) { return "off"; }
+        return "" + seconds + "s";
+    }
+
+    def jam_channel_value() : string { return "" + app.chosen.jam_channel.value; }
+    def jam_width_value() : string { return "+/- " + app.chosen.jam_width.value; }
+
+    // the flight mode is set by the physical sport switch (controller_app.follow_sport_switch),
+    // not from the screen - so there is no toggle for it.
+
+    def toggle_theme() { app.chosen.change_light_mode(app.chosen.light_mode.peek() == 0); }
+    def toggle_dim() { app.chosen.change_dim_screen(app.chosen.dim_screen.peek() == 0); }
+}

@@ -1,0 +1,46 @@
+mod controller.gui;
+
+import ( std, controller.input );
+
+/**
+ * WHICH SCREEN THE BUTTONS DRIVE: the one in front
+ *
+ * A screen puts itself here when it appears and takes itself off when it is
+ * gone for good (nav_screen.arm). A covered screen stays, under the one on
+ * top - exactly the navigator's own back stack - so SELECT always reaches the
+ * screen the pilot is looking at.
+ *
+ * Three things press: the Pi's two buttons (the loop hands their events to
+ * `pressed`), the on-screen stand-ins of a PC (app_root.sharp), and a test.
+ */
+class button_router {
+    // the screens, deepest first: the last one is in front
+    private screens : list<button_controls> = new list<button_controls>();
+
+    def push(screen: button_controls) { screens.add(screen); }
+
+    def pop(screen: button_controls) {
+        for(i : _int64 = screens.size() - 1; i >= 0; i--) {
+            if(screens.at(i) == screen) { screens.remove_at(i); return; }
+        }
+    }
+
+    private def front() : button_controls? {
+        n : _int64 = screens.size();
+        if(n == 0) { return null; }
+        return screens.at(n - 1);
+    }
+
+    def up() { f := front(); if(f != null) { f!!.up(); } }
+    def down() { f := front(); if(f != null) { f!!.down(); } }
+    def select() { f := front(); if(f != null) { f!!.select(); } }
+    def back() { f := front(); if(f != null) { f!!.back(); } }
+
+    /** one event of the hardware buttons (controller.input: BUTTON_UP ...), to the screen in front */
+    def pressed(button: _int64) {
+        if(button == BUTTON_UP) { up(); }
+        else if(button == BUTTON_DOWN) { down(); }
+        else if(button == BUTTON_SELECT) { select(); }
+        else if(button == BUTTON_HOLD) { back(); }
+    }
+}

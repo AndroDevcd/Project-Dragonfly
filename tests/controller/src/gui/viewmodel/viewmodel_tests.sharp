@@ -1,0 +1,76 @@
+mod tests.gui.viewmodel;
+
+import ( std, std.testing, link.messages, controller, controller.gui, tests );
+
+/**
+ * THE SCREENS' MODELS, without a screen: a bench (bench.sharp), the model made
+ * with `new`, the controller stepped, the model's words read.
+ */
+def viewmodel_tests() {
+    tests("viewmodel") {
+        tests("flight") {
+            test("the clock is the controller's, in the pilot's time") {
+                b := new bench();
+                model := new flight_viewmodel();
+                expect(model.clock()).should_be("--:--");
+
+                b.time_is(9, 41);
+                expect(model.clock()).should_be("09:41");
+                b.time_is(9, 42);
+                expect(model.clock()).should_be("09:42");
+            };
+
+            test("what the drone sends is put into the screen's words") {
+                b := new bench();
+                model := new flight_viewmodel();
+                expect_false(model.is_connected());
+
+                b.connect();
+                expect_true(model.is_connected());
+
+                b.send_telemetry(120, 42, 3, MODE_NORMAL);
+                expect(model.altitude_text()).should_be("1.20");
+                expect(model.speed_text()).should_be("42");
+                expect(model.battery_percent()).should_be(75);
+            };
+
+            test("a notice is shown until it is dismissed") {
+                b := new bench();
+                model := new flight_viewmodel();
+                b.app.tell("moved to channel 76", b.time.now_ms());
+                expect(model.notice()).should_be("moved to channel 76");
+
+                model.dismiss_notice();
+                b.step();
+                expect(model.notice()).should_be("");
+            };
+        };
+
+        tests("settings") {
+            test("the theme and the brightness change at a press, and are saved") {
+                b := new bench();
+                model := new settings_viewmodel();
+                expect(model.theme_value()).should_be("dark");
+                expect(model.screen_value()).should_be("bright");
+
+                model.toggle_theme();
+                model.toggle_dim();
+                expect(model.theme_value()).should_be("light");
+                expect(model.screen_value()).should_be("dim");
+                expect_true(b.saved.text!!.find("light_mode=1"));
+            };
+        };
+
+        tests("picker") {
+            test("a chosen value is the setting, and the line of the settings screen") {
+                b := new bench();
+                picker := new picker_viewmodel();
+                picker.choose(PICK_JAM_TIME, 30);
+
+                expect(b.app.chosen.jam_seconds.peek()).should_be(30);
+                expect(new settings_viewmodel().jam_value()).should_be("30s");
+                expect(picker.label(PICK_JAM_TIME, 0)).should_be("off");
+            };
+        };
+    };
+}

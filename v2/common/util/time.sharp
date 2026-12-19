@@ -1,0 +1,9 @@
+mod util;
+
+import (
+    std.time
+)
+
+static def date_time.now_ms(): _int64 {
+    return date_time.now().to_instant(zone_offset.utc).to_epoch_milli();
+}

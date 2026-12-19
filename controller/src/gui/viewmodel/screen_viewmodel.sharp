@@ -1,0 +1,34 @@
+mod controller.gui;
+
+import ( std, std.guikit.*, controller );
+
+/**
+ * A SCREEN'S VIEW MODEL: what one screen shows and does, in words the screen can use
+ *
+ * Every screen has one of its own (flight_viewmodel, settings_viewmodel ...), made
+ * when the screen appears and dropped with it:
+ *
+ *      class flight_screen base nav_screen {
+ *          private model := model_of<flight_viewmodel>();
+ *
+ * A model keeps NO copy of what the controller knows. It reads the
+ * controller's states (controller_state, settings) and puts them into the
+ * screen's words - "1.20" for 120 centimetres, "light" for 1 - and it passes
+ * on what the screen asks for (toggle_theme, start_jam). So a screen never
+ * touches the controller, and what a screen says can be tested without a
+ * screen: make the model, step the controller, read the words.
+ *
+ * This is what all of them share: the controller, asked for (wiring.sharp),
+ * and the clock every screen has at its top.
+ */
+class screen_viewmodel base view_model {
+    inject app : controller_app;
+
+    /** "09:41" */
+    def clock() : string { return app.state.clock.value; }
+}
+
+def pad2(n: _int64) : string {
+    if(n < 10) { return "0" + n; }
+    return "" + n;
+}

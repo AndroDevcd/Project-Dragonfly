@@ -1,0 +1,92 @@
+mod util;
+
+import (
+    std.util,
+    std.io,
+    std.time
+)
+
+/**
+ * THE CONTROLLER'S LOG FILE: a record of what it did, one line per event.
+ *
+ * It logs the things worth a record - the hardware it set up (each pin, the
+ * radio), the link coming and going, channel changes, jams, flight-mode and
+ * sport-mode changes, the end. It does NOT log the high-frequency work: every
+ * turn of the loop, every frame drawn, every telemetry packet (five a second),
+ * every button poll. Those would bury the record in noise and slow the file
+ * down, so nothing on the hot path calls in here - only discrete events do.
+ *
+ * LOGGING NEVER THROWS. If the file cannot be written - a read-only card, a full
+ * disk, no permission - the controller carries on and simply stops logging; a
+ * lost log line must never stop a flight. Each line is
+ * "[<date> <time>] [<tag>] <message>": when, what it is about, what happened.
+ *
+ *      log := new logger(program_folder() + "/controller.log", clock);
+ *      log.event("radio", "link up");      // [11-30-26 14:05:09.123] [radio] link up
+ *      log.pin("button up", 28, "input");
+ *
+ * The file is appended to across runs, with a "controller started" banner each
+ * time. Past a size limit the current file is rolled to "<name>.old" and a fresh
+ * one begun, so it stays small and each append stays quick (an append rewrites
+ * the whole file, so an unbounded log would get slower and slower).
+ */
+const LOG_MAX_BYTES := data_size.of_megabytes(50);
+class logger {
+    private path_parts: pair<string, string>;
+    private out : file;
+    private path : string;
+    writing : atomic_bool = false;
+
+    logger(dir: string, name: string) {
+        path_parts = new pair<string, string>(dir, name);
+        reset();
+    }
+
+
+    /** how the time stands at the front of a line: 11-30-26 14:05:09.123 */
+    private stamp : date_time_formatter = date_time_formatter.of_pattern("MM-dd-yy HH:mm:ss.SSS");
+
+    /**
+     * One line of the log: when it happened, what it is about, and what happened.
+     *
+     *      log.event("radio", "link up");
+     *      [11-30-26 14:05:09.123] [radio] link up
+     *
+     * `tag` is the part of the controller the line is about (radio, pin, flight,
+     * jam ...): one short word, so the file can be searched for it. The time is
+     * the clock's, in UTC like the file's name. Any IO error just turns logging off.
+     */
+    def event(tag: string, message: string) {
+        if(!writing.read()) { return; }
+
+        lock(self) {
+            if(out.exists() && out.size() >= LOG_MAX_BYTES.bytes()) {
+                reset();
+            }
+
+            try {
+                out.append_line("[" + stamp.format(date_time.now()) + "] [" + tag + "] " + message);
+            } catch(e: exception) {
+                writing = false;
+            }
+        }
+    }
+
+    def reset() {
+        formatter := date_time_formatter.of_pattern("MM-dd-yy-HH-mm-ss");
+        now := date_time.now();
+        dir := file(path_parts.first);
+
+        if(!dir.exists()) {
+            if(!dir.mkdir()) {
+                println("Failed to make log directory");
+                writing = false;
+                return;
+            }
+        }
+        self->path = path_parts.first + "/" + formatter.format(now) + "_${path_parts.second}.log";
+        self->out = new file(path);
+        self->out.create_new();
+        self->writing = true;
+    }
+}

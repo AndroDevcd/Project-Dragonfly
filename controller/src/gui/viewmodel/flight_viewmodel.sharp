@@ -1,0 +1,117 @@
+mod controller.gui;
+
+import ( std, std.guikit.*, controller, link, link.messages );
+
+/**
+ * THE FLIGHT SCREEN'S VIEW MODEL (screen_viewmodel.sharp says what a view model is)
+ *
+ * WHAT IS REAL AND WHAT IS IDLE. The drone sends altitude, speed, battery (0..4
+ * bars) and its mode; the link gives the signal, the clock and notices. Those
+ * are live, read from the controller. Throttle, heading, distance and the pack's
+ * voltage are on the screen but rest at zero: the drone does not send them yet.
+ * The two sticks have no ADC behind them yet either, so on the Pi they rest at
+ * zero - but on a PC they can be dragged with the mouse (move_left_stick /
+ * move_right_stick) to stand in for the real gimbals while the control path is
+ * built. Those resting readings and the sticks are this screen's own states.
+ */
+class flight_viewmodel base screen_viewmodel {
+    // ---- on the screen, but resting until the hardware provides them
+    throttle := gui.state(0);                   // percent
+    heading := gui.state(0);                    // degrees
+    distance := gui.state(0);                   // metres
+    pack_volts := gui.state(0.0);
+    left_x := gui.state(0);                     // the sticks, -100..100 each; draggable on a PC (move_left_stick)
+    left_y := gui.state(0);
+    right_x := gui.state(0);
+    right_y := gui.state(0);
+
+    // the sticks' live positions, kept as decimals so small mouse moves accumulate instead of being
+    // lost to rounding; mirrored (rounded) into left_x/left_y/right_x/right_y for the dots to draw.
+    private lx : decimal = 0.0;                   // left stick:  x = yaw, y = throttle
+    private ly : decimal = 0.0;
+    private rx : decimal = 0.0;                   // right stick: x = roll, y = pitch
+    private ry : decimal = 0.0;
+
+    // ================================================================ what the screen reads
+
+    def is_connected() : _int64 { return app.state.link.value == LINK_CONNECTED; }
+    def is_lost() : _int64 { return app.state.link.value == LINK_LOST; }
+
+    /** 0 .. 4 bars */
+    def signal() : _int64 { return app.state.signal.value; }
+
+    /** the battery as a percent, for the icon's fill (the drone sends bars, 0..4) */
+    def battery_percent() : _int64 { return app.state.battery.value * 25; }
+
+    /** the speed in centimetres a second */
+    def speed_text() : string { return "" + app.state.speed.value; }
+
+    /** the altitude in metres: "1.20" */
+    def altitude_text() : string {
+        cm : _int64 = app.state.altitude.value;
+        metres : _int64 = cm / 100;
+        return "" + metres + "." + pad2(cm % 100);
+    }
+
+    /** the pack's voltage, or "--" while the drone does not send it */
+    def volts_text() : string {
+        if(pack_volts.value <= 0.0) { return "--"; }
+        tenths : _int64 = pack_volts.value * 10.0 + 0.5;
+        volts : _int64 = tenths / 10;
+        return "" + volts + "." + (tenths % 10);
+    }
+
+    /** the mode the physical sport switch chose (MODE_NORMAL / MODE_SPORT) */
+    def flight_mode() : _int64 { return app.chosen.flight_mode.value; }
+
+    /** the line for the pilot over the bottom of the screen; "" when there is none */
+    def notice() : string { return app.state.notice.value; }
+
+    // ================================================================ what the screen asks for
+
+    def dismiss_notice() { app.dismiss_notice(); }
+
+    // ---- the on-screen sticks, dragged with the mouse as a stand-in for the real gimbals
+
+    /** drag the left stick by `dx`,`dy` axis units: yaw on x, throttle on y (both -100..100) */
+    def move_left_stick(dx: decimal, dy: decimal) {
+        lx = clamp_axis(lx + dx);
+        ly = clamp_axis(ly + dy);
+        left_x.value = round_axis(lx);
+        left_y.value = round_axis(ly);
+    }
+
+    /** drag the right stick by `dx`,`dy` axis units: roll on x, pitch on y */
+    def move_right_stick(dx: decimal, dy: decimal) {
+        rx = clamp_axis(rx + dx);
+        ry = clamp_axis(ry + dy);
+        right_x.value = round_axis(rx);
+        right_y.value = round_axis(ry);
+    }
+
+    /** let go of the left stick: yaw springs back to centre, throttle holds where it was set */
+    def release_left() {
+        lx = 0.0;
+        left_x.value = 0;
+    }
+
+    /** let go of the right stick: pitch and roll both spring back to centre */
+    def release_right() {
+        rx = 0.0;
+        ry = 0.0;
+        right_x.value = 0;
+        right_y.value = 0;
+    }
+
+    private static def clamp_axis(v: decimal) : decimal {
+        if(v > 100.0) { return 100.0; }
+        if(v < 0.0 - 100.0) { return 0.0 - 100.0; }
+        return v;
+    }
+
+    /** nearest whole axis unit, rounding away from zero at the half */
+    private static def round_axis(v: decimal) : _int64 {
+        if(v >= 0.0) { return (v + 0.5) as _int64; }
+        return (v - 0.5) as _int64;
+    }
+}

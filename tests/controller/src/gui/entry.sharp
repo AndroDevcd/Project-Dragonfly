@@ -1,0 +1,16 @@
+mod tests.gui;
+
+import (
+    std.testing,
+    tests.gui.app,
+    tests.gui.viewmodel,
+    tests.gui.screen
+);
+
+def gui_tests() {
+    tests("gui") {
+        viewmodel_tests();
+        app_tests();
+        home_screen_tests();
+    }
+}

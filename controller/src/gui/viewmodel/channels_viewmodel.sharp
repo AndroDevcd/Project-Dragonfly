@@ -1,0 +1,46 @@
+mod controller.gui;
+
+import ( std, std.guikit.*, controller, link );
+
+/**
+ * THE CHANNELS SCREEN'S VIEW MODEL: the scan that runs while the screen is open,
+ * and the two things it can do with what the scan found - move there, or jam
+ * (screen_viewmodel.sharp says what a view model is).
+ */
+class channels_viewmodel base screen_viewmodel {
+    /** the scanner takes the radio's time: it runs only while someone looks at it */
+    def start_scan() { app.start_scan(); }
+    def stop_scan() { app.stop_scan(); }
+
+    /**
+     * What the scan has measured so far; null on a radio that cannot scan, or before the first
+     * step. Whoever reads it while building is built again as the scan moves on.
+     */
+    def scan() : channel_scanner? {
+        app.state.scan_tick.value;
+        return app.scanner;
+    }
+
+    /** the channel the radio is on */
+    def channel() : _int64 { return app.state.channel.value; }
+
+    /** a word about what the radio is doing, or what the scan found */
+    def words() : string {
+        if(app.state.channel_pending.value == 1) { return "moving to " + app.state.channel_wanted.value; }
+        got := scan();
+        if(got == null) { return "no scanner on this radio"; }
+        found := got!!;
+        if(found.sweeps > 0) { return "on " + channel() + "   best " + found.quietest() + "   busy " + found.busiest(); }
+        return "scanning";
+    }
+
+    /** move both sides to the quietest channel the scan found; true when the drone was told */
+    def move_to_quietest() : _int64 {
+        to : _int64 = app.channel();
+        if(app.scanner != null) { to = app.scanner!!.quietest(); }
+        return app.change_channel(to);
+    }
+
+    /** true when a jam was started (the jam screen is then opened) */
+    def start_jam() : _int64 { return app.start_jam(); }
+}

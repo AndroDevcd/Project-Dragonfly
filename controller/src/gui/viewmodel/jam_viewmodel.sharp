@@ -1,0 +1,17 @@
+mod controller.gui;
+
+import ( std, std.guikit.*, controller );
+
+/** THE JAM SCREEN'S VIEW MODEL: the jam that is running (screen_viewmodel.sharp says what a view model is) */
+class jam_viewmodel base screen_viewmodel {
+    def is_jamming() : _int64 { return app.state.jamming.value == 1; }
+
+    /** its centre channel */
+    def channel() : _int64 { return app.state.jam_channel.value; }
+
+    /** whole seconds until it ends */
+    def seconds_left() : _int64 { return app.state.jam_left.value; }
+
+    /** the band it covers: "110 - 132" */
+    def band() : string { return "" + app.state.jam_low.value + " - " + app.state.jam_high.value; }
+}

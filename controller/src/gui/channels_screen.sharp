@@ -21,6 +21,8 @@ const CH_JAM : _int64 = 1;
 const CH_BACK : _int64 = 2;
 
 class channels_screen base nav_screen {
+    private model := model_of<channels_viewmodel>();
+
     channels_screen(nav: navigator) {
         arm(nav);
         when_shown({ -> model.start_scan(); });
@@ -29,13 +31,12 @@ class channels_screen base nav_screen {
 
     override def build() : element {
         t := gui.current_theme();
-        model.scan_tick.value;                          // repaint when the scan moves on
         begin();
-        move := item({ -> model.change_channel(model.quietest()); });
+        move := item({ -> model.move_to_quietest(); });
         jam := item({ -> if(model.start_jam() == 1) { go(to_jam()); } });
         back := item({ -> back(); });
         return column(modifier().fill().background(t.background).padding(8)) {
-            top_strip("Channels", model.clock.value);
+            top_strip("Channels", model.clock());
             spectrum();
             info();
             actions(move, jam, back);
@@ -60,7 +61,7 @@ class channels_screen base nav_screen {
     private def spectrum() : element {
         t := gui.current_theme();
         box := card().fill_width().height(SPECTRUM_HEIGHT);
-        got := model.controller().scanner;
+        got := model.scan();                            // (reading it: drawn again as the scan moves on)
         if(got == null) {
             return column(box) { text("scanning...").size(11).dim(); }.center();
         }
@@ -73,7 +74,7 @@ class channels_screen base nav_screen {
             busy[wc - 1] = scan.band(wifi_freq(wc) - 2400, WIFI_REACH, floor) / 10.0;
             names[wc - 1] = "" + wc;
         }
-        rf : _int64 = 2400 + model.controller().channel();
+        rf : _int64 = 2400 + model.channel();
 
         return chart(box.padding(6)) {
             bars(busy).corner(4).gap(0.28).color_each { i: _int64, v: decimal ->
@@ -92,17 +93,8 @@ class channels_screen base nav_screen {
 
     /** a word about what the radio is doing, or what the scan found */
     private def info() : element {
-        words : string = scan_words();
+        words : string = model.words();
         return text(words).size(11).dim();
-    }
-
-    private def scan_words() : string {
-        if(model.channel_pending.value == 1) { return "moving to " + model.channel_wanted.value; }
-        got := model.controller().scanner;
-        if(got == null) { return "no scanner on this radio"; }
-        scan := got!!;
-        if(scan.sweeps > 0) { return "on " + model.channel.value + "   best " + scan.quietest() + "   busy " + scan.busiest(); }
-        return "scanning";
     }
 
     private def actions(move: nav_item, jam: nav_item, back: nav_item) : element {

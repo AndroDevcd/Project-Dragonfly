@@ -1,0 +1,40 @@
+mod controller.gui;
+
+import ( std, std.di, controller );
+
+/**
+ * HOW THE SCREENS GET THE CONTROLLER: they ask for it
+ *
+ * A screen's model is made by the GUI library with no arguments (model_of),
+ * so nobody can hand it the controller. It asks instead:
+ *
+ *      class flight_viewmodel base screen_viewmodel {      // screen_viewmodel: `inject app : controller_app;`
+ *
+ * and this file says where the answer comes from:
+ *
+ *      the program     the controller it gave to its root:  new controller_app_root(app, ...)
+ *                      (the real one in controller/main, one on fake hardware in the simulator)
+ *      a test          the one the test provides, for that test alone:
+ *                          provide<controller_app>() { return app; };
+ *
+ * The buttons' router is asked for the same way (button_router.sharp): one for
+ * the whole program, so the screen in front is found by the hardware buttons
+ * and the on-screen ones alike.
+ */
+component controller_program {
+    factory { replaceable_single<controller_app>() { return running_controller.given(); } }
+    factory { replaceable_single<button_router>() { return new button_router(); } }
+}
+
+/** the controller the program gave to its root (app_root.sharp puts it here before any screen is made) */
+stable class running_controller {
+    static app : controller_app? = null;
+
+    static def given() : controller_app {
+        if(app == null) {
+            throw new illegal_state_exception("no controller was given to the screens: the program makes them through "
+                + "`new controller_app_root(app, ...)`; a test says `provide<controller_app>() { return app; };` first");
+        }
+        return app!!;
+    }
+}

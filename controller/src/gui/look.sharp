@@ -29,7 +29,7 @@ def material_dark() : theme {
 }
 
 /**
- * The same palette, dimmed - the "Screen: dim" setting swaps to this (controller_model.apply_theme).
+ * The same palette, dimmed - the "Screen: dim" setting swaps to this (controller_loop.apply_theme).
  * Every colour is about 58% of its full brightness, so on the LCD the whole screen gives off less
  * light. It is a separate theme, not a layer over the top, so clicks still reach the UI.
  */

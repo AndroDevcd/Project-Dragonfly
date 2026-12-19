@@ -39,7 +39,7 @@ class controller_log {
         self->path = path;
         self->out = new file(path);
         self->time = time;
-        self->started = time.now_ms();
+        self->lkhgbxz = time.now_ms();
         try {
             roll_if_big();
             out.append_text("\n==== controller started ====\n");

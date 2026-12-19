@@ -7,7 +7,7 @@ import ( std, std.guikit.* );
  *
  * The real controller has two buttons: UP and DOWN move a highlight, both
  * together (SELECT) choose it, a long press (HOLD) goes back. On a PC there are
- * no buttons - so when virtualization is on (controller_host.virtual) the app
+ * no buttons - so when virtualization is on (the root is told so: app_root.sharp) the app
  * draws the same four as on-screen buttons, and the mouse works too. One
  * navigation, three ways in.
  *
@@ -23,11 +23,12 @@ import ( std, std.guikit.* );
  *          return list_row("Save", "", save.marked, save.click);
  *      }
  *
- * WHICH SCREEN THE BUTTONS DRIVE: the one in front. A screen pushes itself onto
- * the model's handler stack when it appears and takes itself off when it is
- * gone for good (when_shown / when_gone). A covered screen stays on the stack,
- * under the one on top - exactly the navigator's own back stack - so SELECT
- * always reaches the screen the pilot is looking at.
+ * WHICH SCREEN THE BUTTONS DRIVE: the one in front. A screen puts itself on
+ * the buttons' router when it appears and takes itself off when it is gone for
+ * good (when_shown / when_gone; button_router.sharp).
+ *
+ * WHAT A SCREEN SHOWS comes from a model of its own, which each screen asks
+ * for itself (screen_viewmodel.sharp): `private model := model_of<flight_viewmodel>();`
  */
 interface button_controls {
     def up();
@@ -48,7 +49,7 @@ class nav_item {
 
 stable class nav_screen base composable : button_controls {
     protected nav : navigator?;
-    protected model := gui.shared_model_of<controller_model>();
+    inject buttons : button_router;
     protected focus := state(0);
 
     private actions : list<()()> = new list<()()>();
@@ -61,8 +62,8 @@ stable class nav_screen base composable : button_controls {
     /** a subclass calls this in its constructor with the navigator it was given */
     protected def arm(where: navigator) {
         nav = where;
-        when_shown({ -> model.push_controls(self); });
-        when_gone({ -> model.pop_controls(self); });
+        when_shown({ -> buttons.push(self); });
+        when_gone({ -> buttons.pop(self); });
     }
 
     /** open a screen over this one */

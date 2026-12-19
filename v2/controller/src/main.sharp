@@ -1,0 +1,10 @@
+mod main;
+
+/** what the program says (tests/main_tests.sharp checks it) */
+def greeting() : string {
+  return "hello, world!";
+}
+
+def main() {
+  println(greeting());
+}

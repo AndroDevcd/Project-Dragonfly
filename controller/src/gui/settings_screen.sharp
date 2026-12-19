@@ -21,6 +21,7 @@ import ( std, std.guikit.* );
  * UP / DOWN / SELECT reach them all, drawn right now or not.
  */
 class settings_screen base nav_screen {
+    private model := model_of<settings_viewmodel>();
     private where := scroll_state();                    // the list's position; asked to follow the highlight
 
     settings_screen(nav: navigator) {
@@ -33,7 +34,7 @@ class settings_screen base nav_screen {
         rows := gather();                               // every line, in order (registers the buttons' items)
         where.animate_scroll_to(highlighted(rows));     // keep the highlighted line in view (nothing moves while it is)
         return column(modifier().fill().background(t.background).padding(8)) {
-            top_strip("Settings", model.clock.value);
+            top_strip("Settings", model.clock());
             lazy_column(where, modifier().fill_width().grow(1.0)) {
                 items(rows.size()) { i: _int64 ->
                     r := rows.at(i);
@@ -54,14 +55,14 @@ class settings_screen base nav_screen {
     /** build every line in order; the selectable ones register an item() so the buttons can land on them */
     private def gather() : list<menu_row> {
         rows : list<menu_row> = new list<menu_row>();
-        rows.add(new menu_row("Mode", mode_value(), 0, { -> }));          // follows the physical sport switch; not chosen here
-        rows.add(sel("Theme", model.light_theme.value ? "light" : "dark", { -> model.toggle_theme(); }));
-        rows.add(sel("Screen", model.dim_screen.value ? "dim" : "bright", { -> model.toggle_dim(); }));
-        rows.add(sel("Radio power", "" + model.radio_power.value, { -> go(to_picker(PICK_POWER)); }));
-        rows.add(sel("Channel", channel_value(), { -> go(to_channels()); }));
-        rows.add(sel("Jam", model.jam_seconds.value <= 0 ? "off" : ("" + model.jam_seconds.value + "s"), { -> go(to_picker(PICK_JAM_TIME)); }));
-        rows.add(sel("Jam ch", "" + model.jam_channel_set.value, { -> go(to_picker(PICK_JAM_CHANNEL)); }));
-        rows.add(sel("Jam width", "+/- " + model.jam_width.value, { -> go(to_picker(PICK_JAM_WIDTH)); }));
+        rows.add(new menu_row("Mode", model.mode_value(), 0, { -> }));          // follows the physical sport switch; not chosen here
+        rows.add(sel("Theme", model.theme_value(), { -> model.toggle_theme(); }));
+        rows.add(sel("Screen", model.screen_value(), { -> model.toggle_dim(); }));
+        rows.add(sel("Radio power", model.power_value(), { -> go(to_picker(PICK_POWER)); }));
+        rows.add(sel("Channel", model.channel_value(), { -> go(to_channels()); }));
+        rows.add(sel("Jam", model.jam_value(), { -> go(to_picker(PICK_JAM_TIME)); }));
+        rows.add(sel("Jam ch", model.jam_channel_value(), { -> go(to_picker(PICK_JAM_CHANNEL)); }));
+        rows.add(sel("Jam width", model.jam_width_value(), { -> go(to_picker(PICK_JAM_WIDTH)); }));
         rows.add(sel("Reboot", "", { -> go(to_reboot()); }));
         rows.add(sel("Back", "", { -> back(); }));
         return rows;
@@ -71,17 +72,6 @@ class settings_screen base nav_screen {
     private def sel(words: string, value: string, action: ()()) : menu_row {
         it := item(action);
         return new menu_row(words, value, it.marked, it.click);
-    }
-
-    private def mode_value() : string {
-        name : string = model.mode_name();
-        if(model.mode_pending.value == 1) { return name + " *"; }
-        return name;
-    }
-
-    private def channel_value() : string {
-        if(model.channel_pending.value == 1) { return "" + model.channel.value + " > " + model.channel_wanted.value; }
-        return "" + model.channel.value;
     }
 }
 

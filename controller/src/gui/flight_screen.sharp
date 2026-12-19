@@ -27,6 +27,8 @@ import ( std.guikit.* );
 const READINGS_HEIGHT : _int64 = 100;
 
 class flight_screen base nav_screen {
+    private model := model_of<flight_viewmodel>();
+
     flight_screen(nav: navigator) {
         arm(nav);
     }
@@ -36,11 +38,11 @@ class flight_screen base nav_screen {
         begin();
         open := item({ -> go(to_settings()); });
         // the notice floats over the bottom of the page, like a snackbar
-        words : string = model.notice.value;
+        words : string = model.notice();
         return stack(modifier().fill()) {
             page(open);
             if(sizeof(words.data) > 0) {
-                snackbar(words, { -> model.notice.value = ""; });
+                snackbar(words, { -> model.dismiss_notice(); });
             }
         }.place(ALIGN_CENTER, ALIGN_END);
     }
@@ -64,12 +66,17 @@ class flight_screen base nav_screen {
         t := gui.current_theme();
         menu_fill := (open.marked == 1) ? t.primary : t.surface_high;
         menu_ink := (open.marked == 1) ? t.on_primary : t.text_dim;
-        return row(modifier().fill_width().padding(4, 0)) {
+        return row(
+            modifier()
+            .fill_width()
+            .padding(4, 0)
+            .tag("status_bar")
+        ) {
             text("MENU", modifier().padding(8, 3).corner(8).background(menu_fill).click(open.click))
                 .size(10).bold().color(menu_ink);
-            text(model.clock.value).size(14).bold();
+            text(model.clock(), modifier().tag("clock")).size(14).bold();
             spacer();
-            signal_bars(model.signal.value);
+            signal_bars(model.signal());
             text(model.volts_text() + "V").size(12).dim();
             battery_icon(model.battery_percent());
         }.gap(8).align(ALIGN_CENTER);
@@ -83,7 +90,7 @@ class flight_screen base nav_screen {
                 column(modifier().grow(1.0)) {
                     caption("SPEED");
                     row(modifier()) {
-                        text("" + model.speed.value).size(36).bold().color(t.primary);
+                        text(model.speed_text()).size(36).bold().color(t.primary);
                         text("cm/s").size(11).dim();
                     }.gap(4).align(ALIGN_END);
                 }.gap(2);
@@ -128,7 +135,7 @@ class flight_screen base nav_screen {
             column(modifier()) {
                 caption("MODE");
                 // the mode follows the physical sport switch; the chip just shows it (no toggle)
-                mode_chip(model.flight_mode.value, { -> });
+                mode_chip(model.flight_mode(), { -> });
             }.gap(6).align(ALIGN_CENTER);
             spacer();
             column(modifier()) {

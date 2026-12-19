@@ -1,51 +1,72 @@
 mod controller;
 
-import ( std, link, link.messages );
+import ( std, std.guikit.core.state, link, link.hardware, link.messages );
 
 /**
- * WHAT THE CONTROLLER KNOWS RIGHT NOW
+ * WHAT THE CONTROLLER KNOWS RIGHT NOW - each reading a STATE, kept ONCE
  *
- * One plain object. The app writes it - from the link, the clock and the
- * drone's telemetry - and the screens read it when they describe themselves.
- * A screen never asks the radio anything and never keeps a copy of a value:
- * that is what made the old screens need a background loop each.
+ * The app writes these (controller_app.step: from the link, the clock and the
+ * drone's telemetry); a screen's model reads them, and a screen that showed
+ * one is built again when it changes - and only then. There is no second copy
+ * anywhere and nothing that copies: what `step` writes is what is shown.
+ *
+ *      app.step();
+ *      app.state.clock.value           "09:41"
+ *
+ * WRITE WITH put / put_text (below). Assigning a state builds every screen
+ * that read it again, also when the value is the one it had; `step` runs
+ * thirty times a second, so it only assigns what is new.
+ *
+ * (A screen never asks the radio anything and never keeps a copy of a value:
+ * that is what made the old screens need a background loop each.)
  */
 class controller_state {
     // ---- the connection
-    link_state : _int64 = LINK_DISCONNECTED;
-    signal : _int64 = 0;                        // 0 .. 4 bars
+    link := new state<_int64>(LINK_DISCONNECTED);
+    signal := new state<_int64>(0);                     // 0 .. 4 bars
 
     // ---- the drone, as its last telemetry said
-    has_telemetry : _int64 = false;
-    altitude_cm : _int64 = 0;
-    speed_cm_s : _int64 = 0;
-    battery : _int64 = 0;                       // 0 .. 4 bars
-    drone_mode : _int64 = MODE_NORMAL;          // the mode the DRONE says it is in
+    has_telemetry := new state<_int64>(0);              // 1 while the numbers below are current
+    altitude := new state<_int64>(0);                   // cm
+    speed := new state<_int64>(0);                      // cm/s
+    battery := new state<_int64>(0);                    // 0 .. 4 bars
+    drone_mode := new state<_int64>(MODE_NORMAL);       // the mode the DRONE says it is in
 
-    // ---- what the drone last told the pilot
-    notice_text : string = "";
+    // ---- what the pilot is told, for a few seconds
+    notice := new state<string>("");
     notice_level : _int64 = NOTICE_INFO;
     notice_until : _int64 = 0;                  // shown until this time
 
     // ---- the clock on the status bar
-    clock_text : string = "--:--";
+    clock := new state<string>("--:--");
 
-    def is_connected() : _int64 { return link_state == LINK_CONNECTED; }
+    // ---- the radio's doings (controller_app.publish works these out each step)
+    mode_pending := new state<_int64>(0);               // 1 until the drone has acknowledged the chosen flight mode
+    channel := new state<_int64>(RADIO_CHANNEL);        // the channel the radio is on
+    channel_pending := new state<_int64>(0);            // 1 while a move to another channel is on its way
+    channel_wanted := new state<_int64>(0);             // ... and the channel it names
+    can_change_channel := new state<_int64>(0);
 
-    /** "12" and "34": centimetres as metres with two digits behind the point, in two pieces */
-    def altitude_text() : string {
-        if(!has_telemetry) { return "-.--"; }
-        whole : _int64 = altitude_cm / 100;
-        part : _int64 = altitude_cm % 100;
-        if(part < 10) { return "" + whole + ".0" + part; }
-        return "" + whole + "." + part;
-    }
+    // ---- a jam that is running
+    jamming := new state<_int64>(0);
+    jam_channel := new state<_int64>(0);                // its centre channel
+    jam_left := new state<_int64>(0);                   // whole seconds remaining
+    jam_low := new state<_int64>(0);                    // the band it covers
+    jam_high := new state<_int64>(0);
 
-    /** the speed in centimetres a second, as the big number of the home screen */
-    def speed_text() : string {
-        if(!has_telemetry) { return "--"; }
-        return "" + speed_cm_s;
-    }
+    // goes up a few times a second while the channels are scanned: the spectrum is drawn again
+    scan_tick := new state<_int64>(0);
+
+    def is_connected() : _int64 { return link.value == LINK_CONNECTED; }
+}
+
+/** a state gets a value only when it is a new one (see controller_state) */
+def put(cell: state<_int64>, v: _int64) {
+    if(cell.peek() != v) { cell.value = v; }
+}
+
+def put_text(cell: state<string>, v: string) {
+    if(!(cell.peek() == v)) { cell.value = "" + v; }
 }
 
 /** "09:05" for a time of day given in minutes since midnight */

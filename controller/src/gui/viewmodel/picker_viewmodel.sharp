@@ -1,0 +1,90 @@
+mod controller.gui;
+
+import ( std, std.guikit.*, controller );
+
+/**
+ * THE PICKER SCREEN'S VIEW MODEL: the four settings that are chosen from a list of
+ * values (routes.sharp: PICK_POWER ...) - which values there are, the one that
+ * is chosen now, how a value is written, and choosing one
+ * (screen_viewmodel.sharp says what a view model is).
+ */
+class picker_viewmodel base screen_viewmodel {
+    def title(kind: _int64) : string {
+        if(kind == PICK_POWER) { return "Radio power"; }
+        if(kind == PICK_JAM_TIME) { return "Jam time"; }
+        if(kind == PICK_JAM_CHANNEL) { return "Jam channel"; }
+        return "Jam width";
+    }
+
+    /** every value the setting can take, smallest first */
+    def values(kind: _int64) : _int64[] {
+        if(kind == PICK_POWER) { return range(0, 3, 1); }
+        if(kind == PICK_JAM_TIME) { return range(0, 60, 10); }
+        if(kind == PICK_JAM_CHANNEL) { return range(0, 125, 1); }
+        made := new _int64[7];                           // PICK_JAM_WIDTH: a chosen few
+        made[0] = 3; made[1] = 6; made[2] = 11; made[3] = 20; made[4] = 30; made[5] = 50; made[6] = 62;
+        return made;
+    }
+
+    /** the value the setting has now */
+    def current(kind: _int64) : _int64 {
+        if(kind == PICK_POWER) { return app.chosen.radio_power.peek(); }
+        if(kind == PICK_JAM_TIME) { return app.chosen.jam_seconds.peek(); }
+        if(kind == PICK_JAM_CHANNEL) { return app.chosen.jam_channel.peek(); }
+        return app.chosen.jam_width.peek();
+    }
+
+    /** the place in `values` of the one nearest to `value` from below */
+    def nearest(values: _int64[], value: _int64) : _int64 {
+        best : _int64 = 0;
+        for(i : _int64 = 0; i < sizeof(values); i++) {
+            if(values[i] == value) { return i; }
+            if(values[i] <= value) { best = i; }
+        }
+        return best;
+    }
+
+    def choose(kind: _int64, value: _int64) {
+        if(kind == PICK_POWER) { app.chosen.change_radio_power(value); }
+        else if(kind == PICK_JAM_TIME) { app.chosen.set_jam_seconds(value); }
+        else if(kind == PICK_JAM_CHANNEL) { app.chosen.set_jam_channel(value); }
+        else { app.chosen.set_jam_width(value); }
+    }
+
+    /** the value in big letters: "30s", "+/- 11", "3" */
+    def label(kind: _int64, value: _int64) : string {
+        if(kind == PICK_JAM_TIME) {
+            if(value <= 0) { return "off"; }
+            return "" + value + "s";
+        }
+        if(kind == PICK_JAM_WIDTH) { return "+/- " + value; }
+        return "" + value;
+    }
+
+    /** a smaller line under it, or "" */
+    def note(kind: _int64, value: _int64) : string {
+        if(kind == PICK_JAM_WIDTH) { return "" + (2 * value + 1) + " MHz wide"; }
+        if(kind != PICK_JAM_CHANNEL) { return ""; }
+        // the nRF24 numbers 2.4 GHz in 1 MHz steps: channel N is 2400 + N MHz; name the Wi-Fi
+        // channel it sits on (Wi-Fi 1 is channel 12, then every 5; 14 sits apart at 84)
+        here : string = "" + (2400 + value) + " MHz";
+        n : _int64 = 1;
+        centre : _int64 = 12;
+        step : _int64 = 1;
+        while(step <= 13 && centre <= value) {
+            n = step;
+            centre = centre + 5;
+            step = step + 1;
+        }
+        if(value >= 84) { n = 14; }
+        return here + "   WiFi " + n;
+    }
+}
+
+def range(from: _int64, to: _int64, step: _int64) : _int64[] {
+    count : _int64 = (to - from) / step + 1;
+    made := new _int64[count];
+    i : _int64 = 0;
+    for(v : _int64 = from; v <= to; v = v + step) { made[i] = v; i++; }
+    return made;
+}

@@ -1,0 +1,31 @@
+mod tests.gui.screen;
+
+import (
+    std.testing,
+    std.guikit.*,
+    controller.gui,
+    link.hardware,
+    controller,
+    tests
+)
+
+def home_screen_tests() {
+    tests("home_screen") {
+        ui_test("the screen displays basic info when built") {
+            b := new bench();                           // the controller on fake hardware (bench.sharp)
+            b.time_is(9, 41);
+
+            nav := navigator();
+            set_content {
+                flight_screen(nav);
+            };
+
+            on_tag("status_bar").on_text("MENU").exists();
+            on_tag("clock").should_say("09:41");
+
+            b.time_is(9, 42);                           // a minute later
+            idle();                                     // the screen is built again from the new state
+            on_tag("clock").should_say("09:42");
+        };
+    };
+}

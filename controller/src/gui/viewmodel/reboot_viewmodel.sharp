@@ -1,0 +1,12 @@
+mod controller.gui;
+
+import ( std, std.guikit.*, controller );
+
+/** THE REBOOT SCREEN'S VIEW MODEL (screen_viewmodel.sharp says what a view model is) */
+class reboot_viewmodel base screen_viewmodel {
+    /** reboot the Pi: tell the app, then close the window so main() runs the reboot after gui.run returns */
+    def reboot() {
+        app.reboot();
+        if(ui_host.current != null) { ui_host.current!!.win.close(); }
+    }
+}

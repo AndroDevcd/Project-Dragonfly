@@ -10,7 +10,7 @@ import ( std, std.io, platform, link.hardware, controller, controller.gui, std.g
  *
  * The UI is a guikit app (controller/src/gui): it opens a 320 x 240 window -
  * the size of the real 2" display - steps the controller on a timer and draws
- * the flight screen and the menus from what the controller knows. Closing the
+ * the flight screen and the menus from what the controller knows (its states). Closing the
  * window stops it; "Power off" in the settings stops it and powers the Pi down.
  *
  *      ... controller virtual                       also draw on-screen buttons,
@@ -47,16 +47,16 @@ def main(args: string[]) : int {
         app := new controller_app(devices);
         app.report_buttons = true;          // every button event is printed: "button: long press"
 
-        controller_host.app = app;
         // the on-screen buttons are off by default now the Pi has its two buttons wired; `virtual`
         // forces them on to drive the UI on a PC, `real` is still accepted (and is the default)
-        if(has_arg(args, "real")) { controller_host.virtual = 0; }
-        else if(has_arg(args, "virtual")) { controller_host.virtual = 1; }
+        on_screen_buttons : _int64 = 0;
+        if(has_arg(args, "virtual") && !has_arg(args, "real")) { on_screen_buttons = 1; }
 
         gui.use_theme(material_dark());
         gui.frame_rate(FRAME_RATE);
         // fullscreen: the whole 320x240 panel, no title bar or desktop - a kiosk on the Pi
-        gui.run("Dragonfly", SCREEN_W, window_height(), window_mode.fullscreen, new controller_app_root());
+        gui.run("Dragonfly", SCREEN_W, window_height(on_screen_buttons), window_mode.fullscreen,
+                new controller_app_root(app, on_screen_buttons, null));
 
         app.shut_down();
         if(app.wants_reboot) {
