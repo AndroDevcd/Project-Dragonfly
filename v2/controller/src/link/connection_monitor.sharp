@@ -1,0 +1,58 @@
+mod app.link;
+
+import (
+    std.guikit.core.state,
+    common.network,
+    common.util,
+    app.runtime,
+    app.drone
+)
+
+/**
+ * IS THE DRONE THERE, AND HOW WELL.
+ *
+ * The link itself says connected / lost (radio_link); this turns that into what
+ * a screen shows: the `state` of the connection and the four signal `bars`. The
+ * bars are how FRESH the drone's telemetry is - it sends five a second, so a
+ * gap means a weak link even while the connection still counts as up. When the
+ * link is not connected the telemetry is forgotten, so stale numbers are never
+ * shown as current.
+ */
+class connection_monitor : steppable {
+    private inject net : radio_link;
+    private inject reports : telemetry_store;
+    private inject log : logger;
+    private const tag := "controller";
+
+    state := new state<link_state>(link_state.disconnected);
+    bars := new state<long>(0);                     // 0 .. 4
+
+    private logged_connected : long = 0 - 1;        // last connected/searching written to the log (-1: none yet)
+
+    override def step(now: long) {
+        put_link(state, net.state());
+
+        connected : long = net.is_connected() ? 1 : 0;
+        if(connected != logged_connected) {
+            log.event(tag, net.is_connected() ? "link: connected" : "link: searching for the drone");
+            logged_connected = connected;
+        }
+
+        count : long = 0;
+        if(net.is_connected()) {
+            count = 1;
+            if(reports.received_at >= 0) {
+                age : long = now - reports.received_at;
+                if(age < 400) { count = 4; }
+                else if(age < 700) { count = 3; }
+                else if(age < 1000) { count = 2; }
+            }
+        } else {
+            reports.forget();
+        }
+        put(bars, count);
+    }
+
+    def is_connected() : bool { return net.is_connected(); }
+    def is_lost() : bool { return net.state() == link_state.lost; }
+}

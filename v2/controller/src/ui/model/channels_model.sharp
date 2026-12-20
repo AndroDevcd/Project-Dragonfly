@@ -1,0 +1,48 @@
+mod ui.model;
+
+import (
+    std.guikit.*,
+    app.radio
+)
+
+/**
+ * THE CHANNELS SCREEN'S MODEL: the scan that runs while the screen is open, and
+ * moving to the quietest channel it found (the jammer is gone - the scan only
+ * listens).
+ */
+class channels_model base screen_model {
+    private inject channels : channel_coordinator;
+
+    /** the scanner takes the radio's time: it runs only while someone looks at it */
+    def start_scan() { channels.start_scan(); }
+    def stop_scan() { channels.stop_scan(); }
+
+    /**
+     * What the scan has measured so far; null before the first step. Whoever reads it while
+     * building is built again as the scan moves on (it reads scan_tick first).
+     */
+    def scan() : channel_scanner? {
+        channels.scan_tick.value;
+        return channels.scanner;
+    }
+
+    /** the channel the radio is on */
+    def channel() : long { return channels.channel.value; }
+
+    /** a word about what the radio is doing, or what the scan found */
+    def words() : string {
+        if(channels.move_pending.value == 1) { return "moving to " + channels.moving_to.value; }
+        got := scan();
+        if(got == null) { return "scanning"; }
+        found := got!!;
+        if(found.sweeps > 0) { return "on " + channel() + "   best " + found.quietest() + "   busy " + found.busiest(); }
+        return "scanning";
+    }
+
+    /** move both sides to the quietest channel the scan found; true when the drone was told */
+    def move_to_quietest() : bool {
+        to : long = channels.current();
+        if(channels.scanner != null) { to = channels.scanner!!.quietest(); }
+        return channels.change_channel(to);
+    }
+}

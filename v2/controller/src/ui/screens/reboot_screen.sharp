@@ -1,0 +1,50 @@
+mod ui.screens;
+
+import (
+    std.guikit.*,
+    ui.nav,
+    ui.parts,
+    ui.model
+)
+
+/**
+ * "REBOOT?" - Yes or No. Pushed on top of the settings when the pilot chooses
+ * "Reboot". "No" is highlighted to begin with, so a stray press does not restart
+ * the controller. "No" goes back; "Yes" reboots the Raspberry Pi - which brings
+ * the controller software and the display back up together.
+ */
+class reboot_screen base nav_screen {
+    private model := model_of<reboot_model>();
+
+    reboot_screen(nav: navigator) {
+        arm(nav);
+        focus.value = 0;                                // start on "No", the safe one
+    }
+
+    override def build() : element {
+        t := gui.current_theme();
+        begin();
+        no := item({ -> on_back(); });
+        yes := item({ -> model.reboot(); });
+        return column(modifier().fill().background(t.background).padding(8)) {
+            top_strip("Reboot", model.clock_text());
+            spacer();
+            text("Reboot the controller?").size(15).bold();
+            text("the software and display will restart").size(11).dim();
+            row(modifier()) {
+                choice("No", no);
+                choice("Yes", yes);
+            }.gap(14).align(ALIGN_CENTER).justify(ALIGN_CENTER);
+            spacer();
+        }.gap(10).align(ALIGN_CENTER);
+    }
+
+    private def choice(words: string, it: nav_item) : element {
+        t := gui.current_theme();
+        box := modifier().padding(22, 10).corner(10).click(it.click);
+        ink := t.text;
+        if(it.marked) { box = box.background(t.primary); ink = t.on_primary; }
+        else { box = box.background(t.surface_high); }
+        return text(words, box).size(14).bold().color(ink);
+    }
+}

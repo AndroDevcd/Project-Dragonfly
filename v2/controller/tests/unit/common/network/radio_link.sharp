@@ -277,7 +277,7 @@ tests "radio_link" {
         expect(seen.size() == 2 && seen.at(0) == link_state.lost && seen.at(1) == link_state.connected);
 
         // and a message goes through as before
-        sent := t.a.send(new message(message_types.JAM, pattern(1)));
+        sent := t.a.send(new message(message_types.SET_CHANNEL, pattern(1)));
         t.step_both(10, 5);
         expect(sent.is_delivered());
         expect(t.b.next_message() != null);

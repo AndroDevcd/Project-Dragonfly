@@ -1,0 +1,110 @@
+mod ui.screens;
+
+import (
+    std.guikit.*,
+    app.radio,
+    ui.nav,
+    ui.parts,
+    ui.theme,
+    ui.model
+)
+
+/**
+ * THE CHANNELS: how busy the 2.4 GHz band is, a bar a Wi-Fi channel, and what to
+ * do about it - move to the quietest channel, or go back. (The jammer is gone;
+ * the scan only listens.)
+ *
+ * The scanner runs only while this screen is up (when_shown / when_gone): it
+ * takes the radio's time, so the link loses a few frames meanwhile. The bars are
+ * drawn by hand from the live scan's numbers - the model bumps a tick a few times
+ * a second, so reading it rebuilds the screen and the bars keep up.
+ */
+const SPECTRUM_HEIGHT : long = 120;
+const WIFI_REACH : long = 10;                   // a Wi-Fi channel reaches about 10 MHz each side of its middle
+
+class channels_screen base nav_screen {
+    private model := model_of<channels_model>();
+
+    channels_screen(nav: navigator) {
+        arm(nav);
+        when_shown({ -> model.start_scan(); });
+        when_gone({ -> model.stop_scan(); });
+    }
+
+    override def build() : element {
+        t := gui.current_theme();
+        begin();
+        move := item({ -> model.move_to_quietest(); });
+        back := item({ -> on_back(); });
+        return column(modifier().fill().background(t.background).padding(8)) {
+            top_strip("Channels", model.clock_text());
+            spectrum();
+            text(model.words()).size(11).dim();
+            actions(move, back);
+        }.gap(8);
+    }
+
+    /**
+     * THE CHANNEL MAP, as a bar chart drawn by hand: one bar per Wi-Fi channel (1 .. 14), how busy
+     * that band is up the Y (0 .. 100 %), each bar in the colour of its activity. The number of the
+     * Wi-Fi channel the radio itself sits on is written in the theme's colour.
+     *
+     * The nRF24 senses energy, not Wi-Fi packets, so it cannot name networks - each bar is a Wi-Fi
+     * channel's OCCUPANCY from the scan, with the band's shared background taken out (channel_scanner).
+     */
+    private def spectrum() : element {
+        got := model.scan();                            // reading it: drawn again as the scan moves on
+        if(got == null) {
+            return column(surface_box().fill_width().height(SPECTRUM_HEIGHT + 24)) {
+                text("scanning...").size(11).dim();
+            }.align(ALIGN_CENTER).justify(ALIGN_CENTER);
+        }
+        scan := got!!;
+        floor : long = scan.background();
+        rf : long = 2400 + model.channel();
+
+        return row(surface_box().fill_width().height(SPECTRUM_HEIGHT + 24).padding(8, 6)) {
+            for(wc : long = 1; wc <= 14; wc++) {
+                channel_bar(wc, scan.band(wifi_freq(wc) - 2400, WIFI_REACH, floor), rf);
+            }
+        }.gap(3).align(ALIGN_END);
+    }
+
+    /** one Wi-Fi channel's bar, grown to the bottom, with its number under it */
+    private def channel_bar(wc: long, busy: long, rf: long) : element {
+        t := gui.current_theme();
+        tall : long = busy * SPECTRUM_HEIGHT / 1000;
+        if(tall < 2) { tall = 2; }
+        on_this : bool = rf >= wifi_freq(wc) - 2 && rf <= wifi_freq(wc) + 2;
+        number := text("" + wc).size(9);
+        if(on_this) { number = number.color(t.primary).bold(); }
+        else { number = number.dim(); }
+        return column(modifier().grow(1.0).fill_height()) {
+            spacer();
+            stack(modifier().fill_width().height(tall).background(activity_color(busy)).corner(3)) { };
+            number;
+        }.gap(3).align(ALIGN_CENTER);
+    }
+
+    private def actions(move: nav_item, back: nav_item) : element {
+        return row(modifier().fill_width()) {
+            action_chip("Move", move);
+            action_chip("Back", back);
+        }.gap(8).align(ALIGN_CENTER).justify(ALIGN_CENTER);
+    }
+
+    private def action_chip(words: string, it: nav_item) : element {
+        t := gui.current_theme();
+        box := modifier().padding(16, 8).corner(10).click(it.click);
+        ink := t.text;
+        if(it.marked) { box = box.background(t.primary); ink = t.on_primary; }
+        else { box = box.background(t.surface_high); }
+        return text(words, box).size(12).bold().color(ink);
+    }
+}
+
+/** the centre frequency (MHz) of 2.4 GHz Wi-Fi channel 1 .. 14 */
+def wifi_freq(channel: long) : long {
+    if(channel == 14) { return 2484; }
+    return 2412 + (channel - 1) * 5;
+}

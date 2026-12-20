@@ -1,0 +1,33 @@
+mod app.radio;
+
+import (
+    common.util,
+    app.runtime,
+    app.hardware,
+    app.settings
+)
+
+/**
+ * THE RADIO'S TRANSMIT POWER, kept at what the pilot chose.
+ *
+ * The setting is 0 (least, for the bench) to 3 (most); this tells the hardware
+ * whenever it changes, and otherwise leaves the chip alone. It keeps a note of
+ * what the chip is set to so it does not rewrite the register every turn.
+ */
+class radio_power : steppable {
+    private inject hardware : controller_hardware;
+    private inject settings : settings_manager;
+    private inject log : logger;
+    private const tag := "controller";
+
+    private power_set : long = 0 - 1;
+
+    override def step(now: long) {
+        chosen : long = settings.radio_power.peek_value();
+        if(chosen != power_set) {
+            hardware.radio.set_power(chosen);
+            power_set = chosen;
+            log.event(tag, "radio power: " + power_set);
+        }
+    }
+}

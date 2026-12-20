@@ -1,4 +1,4 @@
-mod app.util;
+mod app.settings;
 
 import (
     std.io,
@@ -53,9 +53,8 @@ import (
  * follow from that line.
  */
 
-/** the flight modes, as the drone is told them */
-const FLIGHT_NORMAL : long = 0;
-const FLIGHT_SPORT : long = 1;
+// the flight modes (FLIGHT_NORMAL / FLIGHT_SPORT) live in common.network, beside the set_mode
+// message that carries them
 
 /** what comes before a setting's name in the environment: DRAGONFLY_RADIO_POWER */
 const SETTING_PREFIX : string = "DRAGONFLY_";
@@ -163,9 +162,6 @@ class settings_manager : link_timing {
     light_mode : setting;       // the light theme instead of the dark one
     radio_power : setting;      // 0 (least) .. 3 (most)
     utc_offset : setting;       // hours to add to UTC for the clock on the status bar
-    jam_seconds : setting;      // how long a jam lasts: 0 (off), 10, 20 .. 60
-    jam_channel : setting;      // which channel the jammer disturbs (121 = the home channel)
-    jam_width : setting;        // channels each side of it the jam covers (11 ~ one Wi-Fi channel)
 
     // the radio link's timing (common.network, radio_link): no screen changes these - they are
     // tuned on the bench, in the file or from the environment (DRAGONFLY_LINK_LOST_AFTER_MS=3000)
@@ -192,9 +188,6 @@ class settings_manager : link_timing {
         light_mode = add_flag_setting("light_mode", false);
         radio_power = add_number_setting("radio_power", 0, 0, 3, 1);
         utc_offset = add_number_setting("utc_offset", 0 - 5, 0 - 12, 14, 1);
-        jam_seconds = add_number_setting("jam_seconds", 0, 0, 60, 10);
-        jam_channel = add_number_setting("jam_channel", 121, 0, 125, 1);
-        jam_width = add_number_setting("jam_width", 11, 1, 62, 1);
 
         link_retry_after_ms = add_number_setting("link_retry_after_ms", 40, 5, 1000, 1);
         link_max_attempts = add_number_setting("link_max_attempts", 8, 1, 50, 1);

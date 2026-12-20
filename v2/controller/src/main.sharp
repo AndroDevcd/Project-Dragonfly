@@ -3,18 +3,35 @@ mod main;
 import (
     circuit,
     common.util,
-    app,
-    app.util
+    common.devices,
+    app.runtime,
+    ui.shell
 )
 
+/**
+ * THE CONTROLLER PROGRAM.
+ *
+ * Build the whole graph through dependency injection (runtime/wiring.sharp):
+ * asking for the `controller` opens the hardware and the radio and wires every
+ * service behind it. Then the GUI drives it - a timer steps the controller and
+ * the screens read the services' states (controller/src/ui) - and reboots the
+ * Pi afterwards if the pilot asked.
+ *
+ * Opening the hardware can fail (no SPI, no radio); that is logged and the
+ * program stops, because there is nothing to fly without a radio.
+ */
 def main() {
     inject log : logger;
-    inject settings : settings_manager;
     log.event("app", "\n==== controller started ====\n");
 
     try {
-        hardware := controller_hardware(settings.radio_power.peek_value());
-        foreach(note in hardware.rig.notes()) { log.event("hardware", "note: " + note); }
+        inject app : controller;            // builds the graph: hardware, radio, every service
+        inject life : lifecycle;
+        log.event("app", "controller ready");
+
+        // the GUI drives it: a timer steps the controller while the window is up, the screens read
+        // the services' states, and when the window closes this returns (and reboots if asked)
+        run_controller_gui(app, life);
     } catch (problem: circuit_exception) {
         log.event("hardware", "the wiring has problems:\n" + problem.get_message());
     } catch (problem: hardware_exception) {

@@ -1,0 +1,87 @@
+mod ui.screens;
+
+import (
+    std,
+    std.guikit.*,
+    ui.nav,
+    ui.parts,
+    ui.model
+)
+
+/**
+ * SETTINGS: the menu. A line with one of a few values (the theme, the screen)
+ * changes in place when it is chosen; radio power opens a picker; the channel
+ * opens the spectrum. Each line shows its value, so there are no sub-screens for
+ * the simple ones.
+ *
+ * The highlighted line is the one UP / DOWN are on and SELECT acts on; a mouse
+ * click acts on the line it lands on. The list is longer than the panel, so it
+ * is a lazy_column that FOLLOWS THE HIGHLIGHT: every build asks the list to bring
+ * the highlighted line into view. Every line is registered for the buttons
+ * (gather), so UP / DOWN / SELECT reach them all, drawn right now or not.
+ */
+class settings_screen base nav_screen {
+    private model := model_of<settings_model>();
+    private where := scroll_state();
+
+    settings_screen(nav: navigator) {
+        arm(nav);
+    }
+
+    override def build() : element {
+        t := gui.current_theme();
+        begin();
+        rows := gather();                               // every line, in order (registers the buttons' items)
+        where.animate_scroll_to(highlighted(rows));     // keep the highlighted line in view
+        return column(modifier().fill().background(t.background).padding(8)) {
+            top_strip("Settings", model.clock_text());
+            lazy_column(where, modifier().fill_width().grow(1.0)) {
+                items(rows.size()) { i: long ->
+                    r := rows.at(i);
+                    list_row(r.words, r.value, r.marked, r.click);
+                };
+            }.gap(4);
+        }.gap(6);
+    }
+
+    /** the position in the list of the highlighted line (the top when none is) */
+    private def highlighted(rows: list<menu_row>) : long {
+        for(i : long = 0; i < rows.size(); i++) {
+            if(rows.at(i).marked) { return i; }
+        }
+        return 0;
+    }
+
+    /** build every line in order; the selectable ones register an item() so the buttons can land on them */
+    private def gather() : list<menu_row> {
+        rows : list<menu_row> = new list<menu_row>();
+        rows.add(new menu_row("Mode", model.mode_value(), false, { -> }));      // follows the physical sport switch
+        rows.add(sel("Theme", model.theme_value(), { -> model.toggle_theme(); }));
+        rows.add(sel("Screen", model.screen_value(), { -> model.toggle_dim(); }));
+        rows.add(sel("Radio power", model.power_value(), { -> go(to_picker(PICK_POWER)); }));
+        rows.add(sel("Channel", model.channel_value(), { -> go(to_channels()); }));
+        rows.add(sel("Reboot", "", { -> go(to_reboot()); }));
+        rows.add(sel("Back", "", { -> on_back(); }));
+        return rows;
+    }
+
+    /** one selectable line: item() registers it for the buttons and gives its highlight and mouse click */
+    private def sel(words: string, value: string, action: ()()) : menu_row {
+        it := item(action);
+        return new menu_row(words, value, it.marked, it.click);
+    }
+}
+
+/** one line of the settings list: its words, its value, whether it is the highlight, and its click */
+class menu_row {
+    words : string = "";
+    value : string = "";
+    marked : bool = false;
+    click : ()();
+    menu_row(words: string, value: string, marked: bool, click: ()()) {
+        self->words = words;
+        self->value = value;
+        self->marked = marked;
+        self->click = click;
+    }
+}

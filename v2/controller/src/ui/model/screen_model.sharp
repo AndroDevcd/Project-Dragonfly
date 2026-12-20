@@ -1,0 +1,31 @@
+mod ui.model;
+
+import (
+    std.guikit.*,
+    app.pilot
+)
+
+/**
+ * WHAT A SCREEN SHOWS AND DOES, in words the screen can use.
+ *
+ * Every screen has a model of its own (flight_model, settings_model ...), made
+ * when the screen appears and dropped with it. A model keeps NO copy of what the
+ * controller knows: it INJECTS the services it shows (telemetry_store,
+ * channel_coordinator ...) and turns their states into the screen's words. So a
+ * screen never touches a service directly, and what a screen says can be tested
+ * without a screen: provide the services, make the model, read the words.
+ *
+ * This base holds the one thing they all show - the clock at the top.
+ */
+class screen_model base view_model {
+    protected inject clock : pilot_clock;
+
+    /** "09:41" */
+    def clock_text() : string { return clock.text.value; }
+}
+
+/** a one- or two-digit number, padded to two: 5 -> "05" */
+def pad2(n: long) : string {
+    if(n < 10) { return "0" + n; }
+    return "" + n;
+}

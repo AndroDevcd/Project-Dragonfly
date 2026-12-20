@@ -1,0 +1,51 @@
+mod app.runtime;
+
+import (
+    std.di,
+    common.devices,
+    common.network,
+    app.hardware,
+    app.settings,
+    app.input,
+    app.drone,
+    app.link,
+    app.pilot,
+    app.radio,
+    app.flight
+)
+
+/**
+ * HOW THE CONTROLLER IS PUT TOGETHER.
+ *
+ * Every service is a single, kept-once object; each asks (inject) for the
+ * others it needs and this is where those asks are answered. `main` asks for the
+ * `controller` and gets the whole graph built behind it; a screen's view model
+ * asks for just the services it shows.
+ *
+ * Two of these are made from the hardware and so can fail (no SPI, no radio):
+ * `controller_hardware` opens the pins and the radio, and `radio_link` rides on
+ * it. They are lazy, like every single, so the failure surfaces the first time
+ * the graph is built - `main` builds it inside a try/catch.
+ *
+ * (settings_manager and link_timing come from `user_settings` in the settings
+ * module; logger and spi_device from common.di.)
+ */
+component controller_runtime {
+    single { replaceable<controller_hardware>() { return controller_hardware(get<settings_manager>().radio_power.peek_value()); } }
+    single { replaceable<radio_link>() { return new radio_link(get<controller_hardware>().radio); } }
+
+    single { replaceable<telemetry_store>() { return new telemetry_store(); } }
+    single { replaceable<notice_center>() { return new notice_center(); } }
+    single { replaceable<pilot_clock>() { return new pilot_clock(); } }
+    single { replaceable<drone_inbox>() { return new drone_inbox(); } }
+    single { replaceable<connection_monitor>() { return new connection_monitor(); } }
+    single { replaceable<connecting_light>() { return new connecting_light(); } }
+    single { replaceable<radio_power>() { return new radio_power(); } }
+    single { replaceable<flight_mode>() { return new flight_mode(); } }
+    single { replaceable<channel_coordinator>() { return new channel_coordinator(); } }
+    single { replaceable<button_input>() { return new button_input(); } }
+    single { replaceable<button_router>() { return new button_router(); } }
+
+    single { replaceable<lifecycle>() { return new lifecycle(); } }
+    single { replaceable<controller>() { return new controller(); } }
+}

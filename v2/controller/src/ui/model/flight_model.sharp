@@ -1,0 +1,68 @@
+mod ui.model;
+
+import (
+    std.guikit.*,
+    app.drone,
+    app.link,
+    app.pilot,
+    app.flight
+)
+
+/**
+ * THE FLIGHT SCREEN'S MODEL.
+ *
+ * WHAT IS REAL AND WHAT IS IDLE. The drone sends altitude, speed, battery (0..4
+ * bars) and its mode (telemetry_store); the link gives the signal and the
+ * connection (connection_monitor); the pilot_clock gives the time and the
+ * notice_center the line at the bottom. Those are live. Throttle, heading,
+ * distance and the pack's voltage are on the screen but rest at zero: the drone
+ * does not send them yet, so they are this screen's own states.
+ */
+class flight_model base screen_model {
+    private inject reports : telemetry_store;
+    private inject connection : connection_monitor;
+    private inject notices : notice_center;
+    private inject flight : flight_mode;
+
+    // on the screen, but resting until the hardware provides them
+    throttle := gui.state(0);                   // percent
+    heading := gui.state(0);                    // degrees
+    distance := gui.state(0);                   // metres
+    pack_volts := gui.state(0.0);
+
+    // ---- what the screen reads
+    def is_connected() : bool { return connection.is_connected(); }
+    def is_lost() : bool { return connection.is_lost(); }
+
+    /** 0 .. 4 bars */
+    def signal() : long { return connection.bars.value; }
+
+    /** the battery as a percent, for the icon's fill (the drone sends bars, 0..4) */
+    def battery_percent() : long { return reports.battery.value * 25; }
+
+    /** the speed in centimetres a second */
+    def speed_text() : string { return "" + reports.speed.value; }
+
+    /** the altitude in metres: "1.20" */
+    def altitude_text() : string {
+        cm : long = reports.altitude.value;
+        metres : long = cm / 100;
+        return "" + metres + "." + pad2(cm % 100);
+    }
+
+    /** the pack's voltage, or "--" while the drone does not send it */
+    def volts_text() : string {
+        if(pack_volts.value <= 0.0) { return "--"; }
+        tenths : long = (pack_volts.value * 10.0 + 0.5) as long;
+        volts : long = tenths / 10;
+        return "" + volts + "." + (tenths % 10);
+    }
+
+    /** the mode the physical sport switch chose */
+    def is_sport() : bool { return flight.is_sport(); }
+
+    /** the line for the pilot over the bottom of the screen; "" when there is none */
+    def notice() : string { return notices.words.value; }
+
+    def dismiss_notice() { notices.dismiss(); }
+}

@@ -6,7 +6,7 @@ import (
     common.util,
     common.devices,
     tests.common.devices,
-    app
+    app.hardware
 )
 
 tests "hardware" {

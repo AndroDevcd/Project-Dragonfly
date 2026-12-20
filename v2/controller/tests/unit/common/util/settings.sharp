@@ -5,7 +5,8 @@ import (
     std.io,
     std.system,
     common.util,
-    app.util
+    common.network,
+    app.settings
 )
 
 tests "settings" {
@@ -27,8 +28,6 @@ tests "settings" {
             expect(settings.dim_screen.is_on() == false);
             expect(settings.radio_power.peek_value() == 0);
             expect(settings.utc_offset.peek_value() == 0 - 5);
-            expect(settings.jam_channel.peek_value() == 121);
-            expect(settings.jam_width.peek_value() == 11);
             verify { log.event(any_text(), any_text()); }.never();
             expect(file_sys.has("config/dragonfly.json") == false);      // nothing is written until something changes
         }
@@ -42,14 +41,13 @@ tests "settings" {
             again := settings_manager("config", "dragonfly");
             expect(again.radio_power.peek_value() == 3);
             expect(again.light_mode.is_on());
-            expect(again.jam_channel.peek_value() == 121);
+            expect(again.utc_offset.peek_value() == 0 - 5);
         }
 
         test "a value a setting does not allow is refused" {
             settings := settings_manager("config", "dragonfly");
 
             expect(settings.radio_power.try_set(9) == false);
-            expect(settings.jam_seconds.try_set(15) == false);           // steps of 10
             expect(settings.utc_offset.try_set(0 - 13) == false);
             expect(settings.radio_power.peek_value() == 0);
             expect(file_sys.has("config/dragonfly.json") == false);
@@ -58,30 +56,29 @@ tests "settings" {
         test "next goes one step on, and from the highest back to the lowest" {
             settings := settings_manager("config", "dragonfly");
 
-            settings.jam_seconds.advance();
-            expect(settings.jam_seconds.peek_value() == 10);
-            settings.jam_seconds.try_set(60);
-            settings.jam_seconds.advance();
-            expect(settings.jam_seconds.peek_value() == 0);
+            settings.radio_power.advance();
+            expect(settings.radio_power.peek_value() == 1);
+            settings.radio_power.try_set(3);
+            settings.radio_power.advance();
+            expect(settings.radio_power.peek_value() == 0);
         }
 
         test "the file is json: numbers, and true / false for a yes or no" {
-            file_sys.put("config/dragonfly.json", "{ \"radio_power\": 2, \"light_mode\": true, \"jam_seconds\": 30 }");
+            file_sys.put("config/dragonfly.json", "{ \"radio_power\": 2, \"light_mode\": true, \"utc_offset\": 3 }");
             settings := settings_manager("config", "dragonfly");
 
             expect(settings.radio_power.peek_value() == 2);
             expect(settings.light_mode.is_on());
-            expect(settings.jam_seconds.peek_value() == 30);
+            expect(settings.utc_offset.peek_value() == 3);
             verify { log.event(any_text(), any_text()); }.never();
         }
 
         test "a value in the file that is not allowed, and a name nobody knows, are skipped" {
-            file_sys.put("config/dragonfly.json", "{ \"radio_power\": 9, \"jam_width\": \"wide\", \"from_a_newer_version\": 4, \"jam_channel\": 40 }");
+            file_sys.put("config/dragonfly.json", "{ \"radio_power\": 9, \"utc_offset\": \"soon\", \"from_a_newer_version\": 4 }");
             settings := settings_manager("config", "dragonfly");
 
             expect(settings.radio_power.peek_value() == 0);
-            expect(settings.jam_width.peek_value() == 11);
-            expect(settings.jam_channel.peek_value() == 40);
+            expect(settings.utc_offset.peek_value() == 0 - 5);
             verify { log.event(any_text(), any_text()); }.times(2);
         }
 
@@ -123,11 +120,11 @@ tests "settings" {
 
         test "a value from the environment that is not allowed is skipped" {
             vars.put("DRAGONFLY_RADIO_POWER", "lots");
-            vars.put("DRAGONFLY_JAM_CHANNEL", "400");
+            vars.put("DRAGONFLY_UTC_OFFSET", "400");
             settings := settings_manager("config", "dragonfly");
 
             expect(settings.radio_power.peek_value() == 0);
-            expect(settings.jam_channel.peek_value() == 121);
+            expect(settings.utc_offset.peek_value() == 0 - 5);
             verify { log.event(any_text(), any_text()); }.times(2);
         }
 
@@ -165,12 +162,12 @@ tests "settings" {
         test "reset puts every setting back to its first value" {
             settings := settings_manager("config", "dragonfly");
             settings.radio_power.try_set(3);
-            settings.jam_channel.try_set(7);
+            settings.utc_offset.try_set(3);
             settings.reset();
 
             again := settings_manager("config", "dragonfly");
             expect(again.radio_power.peek_value() == 0);
-            expect(again.jam_channel.peek_value() == 121);
+            expect(again.utc_offset.peek_value() == 0 - 5);
         }
 
         test "a setting is found by its name" {
@@ -178,7 +175,7 @@ tests "settings" {
 
             expect(settings.find("radio_power")!!.highest == 3);
             expect(settings.find("no_such_setting") == null);
-            expect(settings.all_settings().size() == 13);
-            expect(settings.jam_width.environment_name() == "DRAGONFLY_JAM_WIDTH");
+            expect(settings.all_settings().size() == 10);
+            expect(settings.utc_offset.environment_name() == "DRAGONFLY_UTC_OFFSET");
         }
 }

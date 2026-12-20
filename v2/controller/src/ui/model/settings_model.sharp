@@ -1,0 +1,45 @@
+mod ui.model;
+
+import (
+    std.guikit.*,
+    common.network,
+    app.settings,
+    app.radio,
+    app.flight
+)
+
+/**
+ * THE SETTINGS SCREEN'S MODEL: what stands on the right of each line, and the two
+ * lines that change at a press. Radio power opens the picker, the channel opens
+ * the spectrum; the rest are shown and toggled here.
+ */
+class settings_model base screen_model {
+    private inject settings : settings_manager;
+    private inject channels : channel_coordinator;
+    private inject flight : flight_mode;
+
+    // a setting's `value` is its guikit state; reading `.value.value` registers the read, so the
+    // screen is built again when the setting changes
+
+    /** "sport" - with a star while the drone has not acknowledged it */
+    def mode_value() : string {
+        name : string = flight_mode_name(settings.flight_mode.value.value);
+        if(flight.pending.value == 1) { return name + " *"; }
+        return name;
+    }
+
+    def theme_value() : string { return settings.light_mode.value.value == 1 ? "light" : "dark"; }
+    def screen_value() : string { return settings.dim_screen.value.value == 1 ? "dim" : "bright"; }
+    def power_value() : string { return "" + settings.radio_power.value.value; }
+
+    /** "121", or "121 > 76" while a move is on its way */
+    def channel_value() : string {
+        if(channels.move_pending.value == 1) { return "" + channels.channel.value + " > " + channels.moving_to.value; }
+        return "" + channels.channel.value;
+    }
+
+    // the flight mode is set by the physical sport switch (app.flight), not from the screen -
+    // so there is no toggle for it.
+    def toggle_theme() { settings.light_mode.set_enabled(settings.light_mode.peek_value() == 0); }
+    def toggle_dim() { settings.dim_screen.set_enabled(settings.dim_screen.peek_value() == 0); }
+}

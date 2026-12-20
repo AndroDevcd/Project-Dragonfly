@@ -1,0 +1,55 @@
+mod app.pilot;
+
+import (
+    std.time,
+    std.guikit.core.state,
+    common.network,
+    common.util,
+    app.runtime
+)
+
+/**
+ * A LINE FOR THE PILOT, over the bottom of the screen for a few seconds.
+ *
+ * Two kinds of line come here: one the drone sent (a notice message, `show`),
+ * and one the controller itself has to say (`tell` - a channel moved, no drone
+ * to tell). Each is shown for NOTICE_SHOWN_MS, then `step` takes it away; the
+ * pilot can also dismiss it at once. The controller's own lines go to the log
+ * as well; the drone's are already its concern.
+ */
+const NOTICE_SHOWN_MS : long = 4000;
+
+class notice_center : steppable {
+    private inject log : logger;
+    private const tag := "controller";
+
+    words := new state<string>("");
+    level : long = NOTICE_INFO;
+    until : long = 0;                       // shown until this time (0: nothing shown)
+
+    /** a notice the drone sent */
+    def show(level: long, text: string, now: long) {
+        put_text(words, text);
+        self->level = level;
+        until = now + NOTICE_SHOWN_MS;
+    }
+
+    /** a line the controller itself has to say (also written to the log) */
+    def tell(text: string) {
+        log.event(tag, text);
+        show(NOTICE_INFO, text, date_time.now_ms());
+    }
+
+    /** the pilot has read the line: take it away now, not when its time is up */
+    def dismiss() {
+        put_text(words, "");
+        until = 0;
+    }
+
+    override def step(now: long) {
+        if(until > 0 && now >= until) {
+            put_text(words, "");
+            until = 0;
+        }
+    }
+}

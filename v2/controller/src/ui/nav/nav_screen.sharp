@@ -1,0 +1,90 @@
+mod ui.nav;
+
+import (
+    std,
+    std.guikit.*,
+    app.input
+)
+
+/**
+ * TWO-BUTTON NAVIGATION, for the screens.
+ *
+ * The real controller has two buttons: UP and DOWN move a highlight, both
+ * together (SELECT) choose it, a long press (HOLD) goes back. On a PC there are
+ * no buttons - so the shell draws the same four as on-screen buttons, and the
+ * mouse works too. One navigation, three ways in.
+ *
+ * Every screen extends `nav_screen`. In its build() it calls begin() and then
+ * item(action) for each thing the buttons can land on, top to bottom; item gives
+ * back whether that one is highlighted and a click handler for the mouse. UP /
+ * DOWN / SELECT then move and fire the highlight without the screen writing a
+ * line of input code.
+ *
+ * WHICH SCREEN THE BUTTONS DRIVE: the one in front. A screen puts itself on the
+ * button_router when it appears and takes itself off when it is gone for good
+ * (when_shown / when_gone; app.input.button_router).
+ */
+
+/** what item() hands back: is this item highlighted, and the click handler for the mouse */
+class nav_item {
+    marked : bool = false;
+    click : ()();
+    nav_item(marked: bool, click: ()()) {
+        self->marked = marked;
+        self->click = click;
+    }
+}
+
+stable class nav_screen base composable : button_controls {
+    protected nav : navigator?;
+    inject buttons : button_router;
+    protected focus := state(0);
+
+    private actions : list<()()> = new list<()()>();
+
+    /** every screen writes its own; this placeholder only satisfies `composable` for the base */
+    override def build() : element {
+        return column(modifier()) { };
+    }
+
+    /** a subclass calls this in its constructor with the navigator it was given */
+    protected def arm(where: navigator) {
+        nav = where;
+        when_shown({ -> buttons.push(self); });
+        when_gone({ -> buttons.pop(self); });
+    }
+
+    /** open a screen over this one */
+    protected def go(where: route) { nav!!.go(where); }
+
+    /** clear the item list: the first thing a build() does */
+    protected def begin() {
+        actions = new list<()()>();
+    }
+
+    /** register the next item (top to bottom); gives back its highlight and a mouse click handler */
+    protected def item(action: ()()) : nav_item {
+        index : long = actions.size();
+        actions.add(action);
+        marked : bool = focus.value == index;       // reads focus: a move rebuilds the screen
+        return new nav_item(marked, { -> focus.value = index; action(); });
+    }
+
+    // ---- the buttons (the on-screen ones, the panel's GPIO ones, Tab/Enter on a keyboard)
+
+    override def on_up() {
+        n : long = actions.size();
+        if(n > 0) { focus.value = (focus.peek() - 1 + n) % n; }
+    }
+    override def on_down() {
+        n : long = actions.size();
+        if(n > 0) { focus.value = (focus.peek() + 1) % n; }
+    }
+    override def on_select() {
+        i : long = focus.peek();
+        if(i >= 0 && i < actions.size()) { actions.at(i)(); }
+    }
+    override def on_back() {
+        nav!!.back();
+    }
+}

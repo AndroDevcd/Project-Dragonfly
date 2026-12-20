@@ -1,0 +1,58 @@
+mod ui.shell;
+
+import (
+    std,
+    std.system,
+    std.guikit.*,
+    app.runtime
+)
+
+/**
+ * OPEN THE WINDOW AND RUN until it is closed, then tidy up and - if the pilot
+ * asked - reboot the Pi.
+ *
+ * The window is the display's 320 x 240; with the on-screen buttons on it is
+ * taller, for the four button stand-ins. On the panel there are real buttons and
+ * no bar; on a PC set DRAGONFLY_ON_SCREEN_BUTTONS=1 to drive the UI with a mouse.
+ */
+const SCREEN_W : long = 320;
+const SCREEN_H : long = 240;
+const BUTTON_BAR_H : long = 60;
+const HEARTBEAT : double = 0.03;        // seconds between two steps of the controller (loop.sharp)
+
+/** the window height to open: taller when the on-screen buttons are shown */
+def window_height(on_screen_buttons: long) : long {
+    if(on_screen_buttons == 1) { return SCREEN_H + BUTTON_BAR_H; }
+    return SCREEN_H;
+}
+
+/**
+ * Run the GUI. `app` is the controller (already built and wired); `life` says,
+ * afterwards, whether the pilot asked to reboot.
+ */
+def run_controller_gui(app: controller, life: lifecycle) {
+    on_screen : long = wants_on_screen_buttons() ? 1 : 0;
+
+    gui.app_name("Dragonfly Controller");
+    gui.run("Dragonfly Controller", SCREEN_W, window_height(on_screen), controller_app_root(on_screen));
+
+    app.shut_down(life.wants_reboot);           // logs "controller rebooting"/"stopping", gives the pins back
+    if(life.wants_reboot) { reboot_the_pi(); }
+}
+
+/** the panel has no pointer; a PC does. The environment turns the on-screen buttons on for a PC. */
+private def wants_on_screen_buttons() : bool {
+    found := environment.value("DRAGONFLY_ON_SCREEN_BUTTONS");
+    if(found == null) { return false; }
+    word : string = found!!.to_lower();
+    return word == "1" || word == "true" || word == "yes" || word == "on";
+}
+
+/** restart the Pi, which brings the controller software and the display back up together */
+private def reboot_the_pi() {
+    try {
+        process.run("sudo reboot");
+    } catch(problem: exception) {
+        // nothing more to do: the program is already stopping
+    }
+}

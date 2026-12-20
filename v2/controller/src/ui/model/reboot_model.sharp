@@ -1,0 +1,17 @@
+mod ui.model;
+
+import (
+    std.guikit.*,
+    app.runtime
+)
+
+/** THE REBOOT SCREEN'S MODEL. */
+class reboot_model base screen_model {
+    private inject life : lifecycle;
+
+    /** reboot the Pi: ask the lifecycle, then close the window so main runs the reboot after gui.run returns */
+    def reboot() {
+        life.reboot();
+        if(ui_host.current != null) { ui_host.current!!.win.close(); }
+    }
+}

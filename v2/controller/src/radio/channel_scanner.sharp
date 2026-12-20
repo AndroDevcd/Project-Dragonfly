@@ -1,0 +1,153 @@
+mod app.radio;
+
+import (
+    common.devices
+)
+
+/**
+ * HOW BUSY EACH RADIO CHANNEL IS
+ *
+ * The nRF24L01 has 126 channels, 2400 to 2525 MHz, one MHz apart - the same band
+ * as Wi-Fi, Bluetooth and microwave ovens. The chip can tell, for one channel at
+ * a time, whether something STRONG is on the air there (about -64 dBm or more).
+ * It is a yes or a no, nothing finer (channel_control.sense).
+ *
+ * So the scanner asks every channel again and again, and keeps for each one how
+ * often the answer was "yes" lately: its LEVEL, 0 (quiet) to 1000 (always busy).
+ * The level follows the air: a channel that goes quiet drops again within a few
+ * sweeps.
+ *
+ *      scan := new channel_scanner(radio);
+ *      for(;;) { scan.step(); ... }        a few channels a step: the loop never waits
+ *      scan.level(37)                      0 .. 1000
+ *      scan.quietest()                     the best channel to move to
+ *
+ * Wi-Fi's channels 1, 6 and 11 sit on 12, 37 and 62 here (2412, 2437, 2462 MHz),
+ * each about 22 channels wide.
+ */
+const CHANNEL_COUNT : long = 126;
+const CHANNELS_PER_STEP : long = 6;             // about 2 ms of listening a step
+const LEVEL_MAX : long = 1000;
+const WIFI_1 : long = 12;
+const WIFI_6 : long = 37;
+const WIFI_11 : long = 62;
+
+class channel_scanner {
+    private channels : channel_control;
+    private levels : long[] = new long[CHANNEL_COUNT];
+    private answers : byte[] = new byte[CHANNELS_PER_STEP];
+    private next_channel : long = 0;
+    sweeps : long = 0;                          // times every channel has been asked
+
+    channel_scanner(channels: channel_control) {
+        self->channels = channels;
+    }
+
+    /** ask the next few channels */
+    def step() {
+        count : long = CHANNELS_PER_STEP;
+        if(next_channel + count > CHANNEL_COUNT) { count = CHANNEL_COUNT - next_channel; }
+        channels.sense(next_channel, count, answers);
+        for(i : long = 0; i < count; i++) {
+            heard : long = 0;
+            if(answers[i] != 0) { heard = LEVEL_MAX; }
+            // an eighth of the new answer, seven eighths of what was there: the level moves
+            // towards how often the channel is busy, without jumping on one stray answer
+            smoothed : long = (levels[next_channel + i] * 7 + heard) / 8;
+            levels[next_channel + i] = smoothed;
+        }
+        next_channel = next_channel + count;
+        if(next_channel >= CHANNEL_COUNT) {
+            next_channel = 0;
+            sweeps++;
+        }
+    }
+
+    /** how busy `channel` is lately: 0 .. 1000 */
+    def level(channel: long) : long {
+        if(channel < 0 || channel >= CHANNEL_COUNT) { return 0; }
+        return levels[channel];
+    }
+
+    /**
+     * THE BACKGROUND: the level the quiet part of the air has (0 .. 1000) - the average of the
+     * quietest quarter of the channels. With an amplified radio, or in a room full of Wi-Fi, the
+     * chip says "something strong" now and then on EVERY channel; that part says nothing about any
+     * one of them. What a channel has above it is what is really on that channel.
+     */
+    def background() : long {
+        sorted := new long[CHANNEL_COUNT];
+        for(c : long = 0; c < CHANNEL_COUNT; c++) {
+            // put each level in its place among the ones before it (126 numbers: nothing to it)
+            at : long = c;
+            while(at > 0 && sorted[at - 1] > levels[c]) {
+                sorted[at] = sorted[at - 1];
+                at--;
+            }
+            sorted[at] = levels[c];
+        }
+        quiet : long = CHANNEL_COUNT / 4;
+        total : long = 0;
+        for(c : long = 0; c < quiet; c++) { total = total + sorted[c]; }
+        return total / quiet;
+    }
+
+    /**
+     * How busy the band around `centre` is, above `floor` (background(), asked once for a whole
+     * picture): 0 .. 1000. The channels `reach` to each side count, the middle ones most and the
+     * outer ones least - so a signal that fills this band shows fully here, about half in the band
+     * beside it and hardly at all two bands away, instead of raising every band it touches to the
+     * same height.
+     */
+    def band(centre: long, reach: long, floor: long) : long {
+        total : long = 0;
+        weights : long = 0;
+        for(c : long = centre - reach; c <= centre + reach; c++) {
+            if(c < 0 || c >= CHANNEL_COUNT) { continue; }
+            away : long = c - centre;
+            if(away < 0) { away = 0 - away; }
+            weight : long = reach + 1 - away;
+            above : long = levels[c] - floor;
+            if(above < 0) { above = 0; }
+            total = total + above * weight;
+            weights = weights + weight;
+        }
+        if(weights == 0) { return 0; }
+        return total / weights;
+    }
+
+    /** the busiest channel */
+    def busiest() : long {
+        best : long = 0;
+        for(c : long = 1; c < CHANNEL_COUNT; c++) {
+            if(levels[c] > levels[best]) { best = c; }
+        }
+        return best;
+    }
+
+    /**
+     * The channel to move to: the one whose NEIGHBOURHOOD is quietest (itself and two on each
+     * side), because a signal spreads over several channels and drifts. On a tie the higher channel
+     * wins: above Wi-Fi's channels, the air is usually emptier.
+     */
+    def quietest() : long {
+        best : long = CHANNEL_COUNT - 1;
+        best_noise : long = noise_around(best);
+        for(c : long = CHANNEL_COUNT - 2; c >= 0; c--) {
+            noise : long = noise_around(c);
+            if(noise < best_noise) {
+                best = c;
+                best_noise = noise;
+            }
+        }
+        return best;
+    }
+
+    private def noise_around(channel: long) : long {
+        total : long = 0;
+        for(c : long = channel - 2; c <= channel + 2; c++) {
+            if(c >= 0 && c < CHANNEL_COUNT) { total = total + levels[c]; }
+        }
+        return total;
+    }
+}

@@ -1,0 +1,31 @@
+mod app.link;
+
+import (
+    common.network,
+    app.runtime,
+    app.hardware
+)
+
+/**
+ * THE "CONNECTING" LIGHT: steady while connected, blinking while looking.
+ *
+ * The one LED on the panel. It is driven straight from the link each turn - on
+ * while the drone is there, half a second on and half off while the controller
+ * is still searching - so the pilot knows at a glance without reading the screen.
+ */
+const LIGHT_BLINK_MS : long = 500;
+
+class connecting_light : steppable {
+    private inject hardware : controller_hardware;
+    private inject net : radio_link;
+
+    override def step(now: long) {
+        lit : bool = true;
+        if(!net.is_connected()) {
+            blinks : long = now / LIGHT_BLINK_MS;
+            lit = (blinks % 2) == 0;
+        }
+        if(lit) { hardware.connecting_light.on(); }
+        else { hardware.connecting_light.off(); }
+    }
+}

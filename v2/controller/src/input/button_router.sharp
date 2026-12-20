@@ -1,0 +1,55 @@
+mod app.input;
+
+/**
+ * WHICH SCREEN THE BUTTONS DRIVE: the one in front.
+ *
+ * A screen takes the four things the two buttons can do (up / down / select /
+ * back) through `button_controls`. It puts itself on the router when it appears
+ * and takes itself off when it is gone for good (the ui layer's nav_screen does
+ * this). A covered screen stays, under the one on top - exactly the navigator's
+ * own back stack - so a press always reaches the screen the pilot is looking at.
+ *
+ * Three things press: the panel's two buttons (the loop hands their events to
+ * `pressed`), the on-screen stand-ins of a PC, and a test.
+ */
+interface button_controls {
+    def on_up();
+    def on_down();
+    def on_select();
+    def on_back();
+}
+
+class button_router {
+    // the screens, deepest first: the last one is in front
+    private screens : list<button_controls> = new list<button_controls>();
+
+    def push(screen: button_controls) { screens.add(screen); }
+
+    def pop(screen: button_controls) {
+        for(i : long = screens.size() - 1; i >= 0; i--) {
+            if(screens.at(i) == screen) { screens.remove_at(i); return; }
+        }
+    }
+
+    private def front() : button_controls? {
+        n : long = screens.size();
+        if(n == 0) { return null; }
+        return screens.at(n - 1);
+    }
+
+    def up() { f := front(); if(f != null) { f!!.on_up(); } }
+    def down() { f := front(); if(f != null) { f!!.on_down(); } }
+    def select() { f := front(); if(f != null) { f!!.on_select(); } }
+    def back() { f := front(); if(f != null) { f!!.on_back(); } }
+
+    /** one event of the physical buttons (BUTTON_UP ...), to the screen in front */
+    def pressed(button: long) {
+        when(button) {
+            BUTTON_UP -> { up(); }
+            BUTTON_DOWN -> { down(); }
+            BUTTON_SELECT -> { select(); }
+            BUTTON_HOLD -> { back(); }
+            else -> { }
+        }
+    }
+}

@@ -1,0 +1,115 @@
+mod app.input;
+
+/**
+ * THE BUTTON EVENTS a screen can react to. Two physical buttons (UP and DOWN)
+ * make these: one of them for a press, SELECT for both together, HOLD for a long
+ * press.
+ */
+const BUTTON_NONE : long = 0;
+const BUTTON_UP : long = 1;
+const BUTTON_DOWN : long = 2;
+const BUTTON_SELECT : long = 3;             // both buttons together
+const BUTTON_HOLD : long = 4;               // one button kept down for a second (a "long press")
+
+/** a button event's name, for the log */
+def button_name(button: long) : string {
+    when(button) {
+        BUTTON_UP -> { return "up"; }
+        BUTTON_DOWN -> { return "down"; }
+        BUTTON_SELECT -> { return "both (select)"; }
+        BUTTON_HOLD -> { return "long press"; }
+        else -> { return "none"; }
+    }
+}
+
+/**
+ * THE TWO BUTTONS
+ *
+ * The controller has an UP and a DOWN button. Out of those two come the things a
+ * screen can react to:
+ *
+ *      press and release one button            UP or DOWN, once, on the release
+ *      keep one button down                    UP or DOWN again every HOLD_REPEAT_MS
+ *                                              (scrolling a list), and nothing more on the release
+ *      keep one button down for a second       HOLD, once (the flight screen opens the settings on it)
+ *      both buttons down at the same time      SELECT, once, when both are let go
+ *
+ * A press shorter than DEBOUNCE_MS is contact bounce and is ignored.
+ *
+ * `sample(up, down, now)` is given what the two buttons read this turn (the
+ * hardware's `button` devices, read in controller_app); `next_event()` hands out
+ * what happened. Nothing waits - the old button code sat in loops "while the pin
+ * is high", which is why it needed a thread of its own.
+ */
+const DEBOUNCE_MS : long = 10;
+const HOLD_REPEAT_MS : long = 250;
+const LONG_PRESS_MS : long = 1000;
+
+class button_reader {
+    private pressing : bool = false;        // a press is going on
+    private pressed_at : long = 0;
+    private which : long = BUTTON_NONE;     // the button of this press (when it is one button)
+    private both_seen : bool = false;       // both were down at some point of this press
+    private repeated : bool = false;        // a hold already produced an event
+    private held : bool = false;            // this press already counted as a long press
+    private repeat_at : long = 0;
+
+    // what happened and was not handed out yet (a ring of 16: more than a person can press between two frames)
+    private events : long[] = new long[16];
+    private first : long = 0;
+    private count : long = 0;
+
+    private def happened(button: long) {
+        if(count == sizeof(events)) { return; }
+        events[(first + count) % sizeof(events)] = button;
+        count++;
+    }
+
+    /** the next thing that happened, or BUTTON_NONE */
+    def next_event() : long {
+        if(count == 0) { return BUTTON_NONE; }
+        button : long = events[first];
+        first = (first + 1) % sizeof(events);
+        count--;
+        return button;
+    }
+
+    /** what the two buttons read this turn; call it every turn of the loop */
+    def sample(up: bool, down: bool, now: long) {
+        if(up || down) {
+            if(!pressing) {
+                pressing = true;
+                pressed_at = now;
+                both_seen = false;
+                repeated = false;
+                held = false;
+                repeat_at = now + HOLD_REPEAT_MS;
+                which = BUTTON_NONE;
+            }
+            if(up && down) { both_seen = true; }
+            else if(up) { which = BUTTON_UP; }
+            else { which = BUTTON_DOWN; }
+
+            // one button kept down: it happens again and again
+            if(!both_seen && now >= repeat_at) {
+                happened(which);
+                repeated = true;
+                repeat_at = repeat_at + HOLD_REPEAT_MS;
+            }
+            // ... and after a second it is a long press as well, once. (A screen takes the one it
+            // has a use for: a list scrolls on the repeats, the flight screen opens the settings on
+            // the long press.)
+            if(!both_seen && !held && now - pressed_at >= LONG_PRESS_MS) {
+                happened(BUTTON_HOLD);
+                held = true;
+            }
+            return;
+        }
+
+        if(!pressing) { return; }
+        pressing = false;
+        if(now - pressed_at < DEBOUNCE_MS) { return; }          // bounce
+        if(both_seen) { happened(BUTTON_SELECT); }
+        else if(!repeated) { happened(which); }
+    }
+}

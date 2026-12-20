@@ -1,0 +1,96 @@
+mod app.radio;
+
+import (
+    std.guikit.core.state,
+    common.devices,
+    common.network,
+    common.util,
+    app.runtime,
+    app.hardware,
+    app.pilot
+)
+
+/**
+ * THE RADIO CHANNEL: which one both sides are on, moving them, and the scan.
+ *
+ * It owns the channel_keeper (the way home when the sides lose each other) and,
+ * while the channels screen is open, a channel_scanner. A screen reads the
+ * states here - the channel, whether a move is on its way - and calls
+ * `change_channel` / `start_scan` / `stop_scan`.
+ *
+ * Moving both sides is a careful dance (set_channel travels on the OLD channel):
+ * the drone is told, THIS side moves only once the acknowledgement arrives, and
+ * if anything is lost both fall back home on their own (channel_keeper).
+ */
+class channel_coordinator : steppable {
+    private inject hardware : controller_hardware;
+    private inject net : radio_link;
+    private inject notices : notice_center;
+    private inject log : logger;
+    private const tag := "controller";
+
+    channel := new state<long>(RADIO_CHANNEL);      // the channel the radio is on
+    move_pending := new state<long>(0);             // 1 while a move to another channel is on its way
+    moving_to := new state<long>(0);                // ... and the channel it names
+    scan_tick := new state<long>(0);                // bumped a few times a second: the spectrum is drawn again
+
+    private keeper : channel_keeper;
+    scanner : channel_scanner? = null;              // only while the channels screen is open
+    private move : delivery? = null;                // the set_channel on its way
+    private wanted : long = 0 - 1;                  // ... and the channel it names
+    private steps : long = 0;
+
+    channel_coordinator() {
+        keeper = new channel_keeper(hardware.radio, net);
+    }
+
+    override def step(now: long) {
+        steps++;
+        follow_move(now);
+        if(keeper.step()) { notices.tell("lost the drone: back on channel " + RADIO_CHANNEL); }
+        if(scanner != null) { scanner!!.step(); }
+
+        put(channel, keeper.current());
+        put(move_pending, move != null ? 1 : 0);
+        put(moving_to, wanted);
+        // about five times a second while the channels are scanned
+        if(scanner != null && steps % 6 == 0) { scan_tick.value = scan_tick.peek() + 1; }
+    }
+
+    def current() : long { return keeper.current(); }
+
+    /**
+     * MOVE BOTH SIDES TO `to`. true when the drone was told (the move is then on its way); false
+     * when it cannot be done now - no drone to tell, a move already on its way, or the same channel.
+     */
+    def change_channel(to: long) : bool {
+        if(move != null) { return false; }
+        if(to < 0 || to > 125 || to == keeper.current()) { return false; }
+        if(!net.is_connected()) {
+            notices.tell("no drone to tell: the channel stays " + keeper.current());
+            return false;
+        }
+        wanted = to;
+        move = net.send(new set_channel(to).to_message());
+        return true;
+    }
+
+    private def follow_move(now: long) {
+        if(move == null) { return; }
+        if(move!!.is_delivered()) {
+            move = null;
+            keeper.move_to(wanted);
+            notices.tell("moved to channel " + wanted);
+        } else if(move!!.has_failed()) {
+            move = null;
+            notices.tell("the drone did not answer: the channel stays " + keeper.current());
+        }
+    }
+
+    /** the scanner takes the radio's time: it runs only while someone looks at it */
+    def start_scan() {
+        if(scanner == null) { scanner = new channel_scanner(hardware.radio); }
+    }
+
+    def stop_scan() { scanner = null; }
+}

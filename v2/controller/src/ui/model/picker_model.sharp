@@ -1,0 +1,62 @@
+mod ui.model;
+
+import (
+    std.guikit.*,
+    app.settings,
+    ui.nav
+)
+
+/**
+ * THE PICKER SCREEN'S MODEL: a setting that is one of a list of values. Radio
+ * power is the only one now (the jam pickers are gone); the `kind` is kept so
+ * another list-of-values setting can be added without a new screen.
+ */
+class picker_model base screen_model {
+    private inject settings : settings_manager;
+
+    def title(kind: long) : string {
+        return "Radio power";
+    }
+
+    /** every value the setting can take, smallest first */
+    def values(kind: long) : long[] {
+        return range(0, 3, 1);
+    }
+
+    /** the value the setting has now */
+    def current(kind: long) : long {
+        return settings.radio_power.peek_value();
+    }
+
+    /** the place in `values` of the one nearest to `value` from below */
+    def nearest(values: long[], value: long) : long {
+        best : long = 0;
+        for(i : long = 0; i < sizeof(values); i++) {
+            if(values[i] == value) { return i; }
+            if(values[i] <= value) { best = i; }
+        }
+        return best;
+    }
+
+    def choose(kind: long, value: long) {
+        settings.radio_power.try_set(value);
+    }
+
+    /** the value in big letters */
+    def label(kind: long, value: long) : string {
+        return "" + value;
+    }
+
+    /** a smaller line under it, or "" */
+    def note(kind: long, value: long) : string {
+        return "";
+    }
+}
+
+def range(from: long, to: long, step: long) : long[] {
+    count : long = (to - from) / step + 1;
+    made := new long[count];
+    i : long = 0;
+    for(v : long = from; v <= to; v = v + step) { made[i] = v; i++; }
+    return made;
+}

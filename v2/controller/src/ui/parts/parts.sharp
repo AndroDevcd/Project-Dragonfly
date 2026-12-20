@@ -1,0 +1,102 @@
+mod ui.parts;
+
+import (
+    std.guikit.*,
+    ui.theme
+)
+
+/**
+ * THE SMALL PIECES of the screens. Each takes the values it shows and reads
+ * nothing else, so any screen can use them.
+ *
+ * (`surface_box()` is a modifier, not the library's `card` widget: it is a tonal
+ * surface the screens wrap their own columns and rows in.)
+ */
+
+/** the small grey word above a reading: "SPEED" */
+def caption(words: string) : label {
+    return text(words).size(10).dim().bold();
+}
+
+/** a tonal surface with round corners, as a modifier to put on a container */
+def surface_box() : modifier {
+    t := gui.current_theme();
+    return modifier().background(t.surface).corner(t.radius);
+}
+
+/** a battery: the body filled to `percent`, and the nub on its right */
+def battery_icon(percent: long) : element {
+    t := gui.current_theme();
+    inside : long = 20;
+    filled : long = inside * percent / 100;
+    if(filled < 2 && percent > 0) { filled = 2; }
+    return row(modifier()) {
+        stack(modifier().size(24, 12).background(t.border).corner(3)) {
+            stack(modifier().size(inside, 8).margin(2, 2, 0, 0).background(t.background).corner(2)) { };
+            stack(modifier().size(filled, 8).margin(2, 2, 0, 0).background(battery_color(percent)).corner(2)) { };
+        };
+        stack(modifier().size(2, 5).background(t.border).corner(1)) { };
+    }.gap(1).align(ALIGN_CENTER);
+}
+
+/** four bars, `lit` of them on */
+def signal_bars(lit: long) : element {
+    t := gui.current_theme();
+    return row(modifier()) {
+        for(i : long = 0; i < 4; i++) {
+            tint := (i < lit) ? t.text : t.border;
+            stack(modifier().size(3, 4 + i * 3).background(tint).corner(1)) { };
+        }
+    }.gap(2).align(ALIGN_END);
+}
+
+/** one reading on a line of its own: the caption on the left, the value and its unit on the right */
+def reading_row(name: string, value: string, unit: string) : element {
+    return row(surface_box().fill_width().grow(1.0).padding(10, 6)) {
+        caption(name);
+        spacer();
+        text(value).size(13).bold();
+        if(sizeof(unit.data) > 0) { text(unit).size(10).dim(); }
+    }.gap(3).align(ALIGN_CENTER);
+}
+
+/** the flight mode, as a chip */
+def mode_chip(sport: bool) : element {
+    words : string = sport ? "SPORT" : "NORMAL";
+    fill := sport ? sport_chip_color() : normal_chip_color();
+    ink := sport ? sport_chip_text() : normal_chip_text();
+    return text(words, modifier().padding(12, 6).background(fill).corner(8)).size(11).bold().color(ink);
+}
+
+/** a short message on the light snackbar; clicking it runs `pressed` */
+def snackbar(words: string, pressed: ()()) : element {
+    return text(words, modifier().fill_width().margin(10, 0, 10, 10).padding(14, 10)
+                                 .background(snackbar_color()).corner(8).shadow(6).click(pressed))
+        .size(12).color(snackbar_text());
+}
+
+/**
+ * A ROW OF A LIST (settings, the channel actions): its words on the left and a
+ * value on the right, the whole row a filled container when it is the chosen one.
+ * Clicking it runs `pressed`; the two buttons choose it the same way by moving
+ * the highlight and pressing select.
+ */
+def list_row(words: string, value: string, chosen: bool, pressed: ()()) : element {
+    t := gui.current_theme();
+    box := modifier().fill_width().padding(12, 9).corner(10).click(pressed);
+    if(chosen) { box = box.background(row_selected_color()); }
+    return row(box) {
+        text(words).size(13);
+        spacer();
+        if(sizeof(value.data) > 0) { text(value).size(13).bold().color(t.primary); }
+    }.gap(8).align(ALIGN_CENTER);
+}
+
+/** a bar across the top of a screen that is not the flight screen: a title, and the clock */
+def top_strip(title: string, clock: string) : element {
+    return row(modifier().fill_width().padding(4, 0)) {
+        text(title).size(14).bold();
+        spacer();
+        text(clock).size(12).dim();
+    }.gap(8).align(ALIGN_CENTER);
+}

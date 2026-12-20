@@ -1,0 +1,71 @@
+mod ui.screens;
+
+import (
+    std,
+    std.guikit.*,
+    ui.nav,
+    ui.parts,
+    ui.model
+)
+
+/**
+ * PICK ONE VALUE - radio power. One screen serves any list-of-values setting;
+ * the route's `kind` says which (power is the only one now). Nothing is saved
+ * until Save, so leaving by Back (or Cancel) changes nothing.
+ *
+ * Here the buttons do not move a highlight: UP and DOWN change the value, SELECT
+ * saves, BACK cancels - so the on-screen -, +, Save and Cancel and the two
+ * panel buttons all drive the one picker.
+ */
+class picker_screen base nav_screen {
+    private model := model_of<picker_model>();
+    private kind : long;
+    private values : long[] = new long[1];
+    private idx := state(0);
+
+    picker_screen(nav: navigator, kind: long) {
+        arm(nav);
+        self->kind = kind;
+        values = model.values(kind);
+        idx.value = model.nearest(values, model.current(kind));
+    }
+
+    // ---- the buttons change the value instead of moving a highlight
+    override def on_up() { set_index(idx.peek() + 1); }
+    override def on_down() { set_index(idx.peek() - 1); }
+    override def on_select() { model.choose(kind, values[idx.peek()]); nav!!.back(); }
+    // on_back() stays the base's: cancel
+
+    private def set_index(to: long) {
+        if(to < 0) { to = 0; }
+        if(to >= sizeof(values)) { to = sizeof(values) - 1; }
+        idx.value = to;
+    }
+
+    override def build() : element {
+        t := gui.current_theme();
+        value : long = values[idx.value];
+        note : string = model.note(kind, value);
+        return column(modifier().fill().background(t.background).padding(8)) {
+            top_strip(model.title(kind), model.clock_text());
+            spacer();
+            text(model.label(kind, value)).size(44).bold().color(t.primary);
+            if(sizeof(note.data) > 0) { text(note).size(12).dim(); }
+            row(modifier()) {
+                step_button("-", { -> on_down(); });
+                step_button("+", { -> on_up(); });
+            }.gap(14).align(ALIGN_CENTER).justify(ALIGN_CENTER);
+            spacer();
+            row(modifier()) {
+                button("Cancel", { -> on_back(); }).outline();
+                button("Save", { -> on_select(); });
+            }.gap(14).align(ALIGN_CENTER).justify(ALIGN_CENTER);
+        }.gap(8).align(ALIGN_CENTER);
+    }
+
+    private def step_button(words: string, action: ()()) : element {
+        t := gui.current_theme();
+        return text(words, modifier().size(44, 40).background(t.surface_high).corner(10).click(action))
+            .size(22).bold().align(ALIGN_CENTER);
+    }
+}

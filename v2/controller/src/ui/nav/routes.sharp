@@ -1,0 +1,27 @@
+mod ui.nav;
+
+import (
+    std.guikit.*
+)
+
+/**
+ * WHERE THE CONTROLLER CAN GO. One route class per screen; the navigator and the
+ * screen list (shell/app_root.sharp) turn a route into the screen for it.
+ *
+ *      nav.go(to_settings());          open the settings over the flight screen
+ *      nav.back();                     back to the one below
+ */
+stable class to_flight base route { }
+stable class to_settings base route { }
+stable class to_channels base route { }
+stable class to_reboot base route { }
+
+// the picker serves a setting that is one of a list of values; the kind says which.
+// Radio power is the only one now (the jam pickers are gone); kept as a kind so another
+// list-of-values setting can join without a new screen.
+const PICK_POWER : long = 0;
+
+stable class to_picker base route {
+    kind : long = PICK_POWER;
+    to_picker(kind: long) { self->kind = kind; }
+}

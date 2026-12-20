@@ -1,0 +1,60 @@
+mod ui.shell;
+
+import (
+    std,
+    std.guikit.*,
+    app.runtime,
+    app.input,
+    app.settings,
+    ui.theme
+)
+
+/**
+ * THE HEARTBEAT: thirty times a second the controller is stepped.
+ *
+ *      1. the controller does its work     controller.step - which writes the states the screens show
+ *      2. the buttons reach a screen       what the panel's two buttons did, to the screen in front
+ *      3. the theme follows the settings   light / dark, bright / dim
+ *
+ * It belongs to the program, not to a screen: the root calls `tick` on a timer
+ * for as long as the window is up (app_root.sharp). A test has no loop: it steps
+ * the services itself, exactly when it wants them to move.
+ */
+class controller_loop {
+    private app : controller;
+    private buttons : button_router;
+    private settings : settings_manager;
+
+    private dim_applied : long = 0 - 1;         // the dim/light the theme is set for (-1: not set yet)
+    private light_applied : long = 0 - 1;
+
+    controller_loop(app: controller, buttons: button_router, settings: settings_manager) {
+        self->app = app;
+        self->buttons = buttons;
+        self->settings = settings;
+    }
+
+    def tick() {
+        app.step();
+        for(;;) {
+            b : long = app.next_button();
+            if(b == BUTTON_NONE) { break; }
+            buttons.pressed(b);
+        }
+        apply_theme(settings.dim_screen.peek_value(), settings.light_mode.peek_value());
+    }
+
+    /**
+     * The "Theme" (light / dark) and "Screen" (bright / dim) settings pick one of four themes and
+     * swap the whole UI to it. A theme change only touches colours, so the mouse and the buttons
+     * keep working - unlike a translucent layer over the top, which would swallow their clicks.
+     * Applied once, only when either setting changes.
+     */
+    private def apply_theme(dim: long, light: long) {
+        if(dim == dim_applied && light == light_applied) { return; }
+        dim_applied = dim;
+        light_applied = light;
+        if(light == 1) { gui.use_theme(dim == 1 ? material_light_dim() : material_light()); }
+        else { gui.use_theme(dim == 1 ? material_dark_dim() : material_dark()); }
+    }
+}

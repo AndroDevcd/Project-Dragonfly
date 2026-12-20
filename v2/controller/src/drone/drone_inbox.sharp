@@ -1,0 +1,36 @@
+mod app.drone;
+
+import (
+    common.network,
+    app.runtime,
+    app.pilot
+)
+
+/**
+ * WHAT THE DRONE SAID, SORTED TO WHOEVER SHOWS IT.
+ *
+ * Each turn this drains every message the link has for us and routes it by kind:
+ * telemetry to the telemetry_store, a notice to the notice_center. It keeps no
+ * state of its own - it is the one place that reads the link's inbox, so no two
+ * services race for the same message.
+ */
+class drone_inbox : steppable {
+    private inject net : radio_link;
+    private inject reports : telemetry_store;
+    private inject notices : notice_center;
+
+    override def step(now: long) {
+        for(;;) {
+            heard := net.next_message();
+            if(heard == null) { return; }
+            m : message = heard!!;
+            if(m.type == message_types.TELEMETRY) {
+                reading := telemetry.from_message(m);
+                if(reading != null) { reports.apply(reading!!, now); }
+            } else if(m.type == message_types.NOTICE) {
+                told := notice.from_message(m);
+                if(told != null) { notices.show(told!!.level, told!!.text, now); }
+            }
+        }
+    }
+}

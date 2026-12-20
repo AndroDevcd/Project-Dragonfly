@@ -1,0 +1,134 @@
+mod ui.theme;
+
+import (
+    std.guikit.*
+)
+
+/**
+ * THE COLOURS: Material 3, dark - tonal surfaces instead of borders, a soft blue
+ * for the main readings, green / amber / red only where they mean something
+ * (good / getting low / bad).
+ *
+ * Most of it is the theme (every widget asks the theme); the few colours the
+ * theme has no place for are the functions below it. The "Theme" (light / dark)
+ * and "Screen" (bright / dim) settings pick one of the four and swap the whole
+ * UI to it (ui/shell/loop.sharp) - a theme change only touches colours, so the
+ * mouse and the buttons keep working, unlike a layer over the top.
+ */
+def material_dark() : theme {
+    t := theme.dark();
+    t.background   = gui.rgb(17, 20, 25);       // surface
+    t.surface      = gui.rgb(29, 32, 38);       // surface container
+    t.surface_high = gui.rgb(39, 42, 49);       // surface container high
+    t.border       = gui.rgb(68, 71, 79);       // outline variant
+    t.text         = gui.rgb(226, 226, 233);    // on surface
+    t.text_dim     = gui.rgb(168, 172, 184);    // on surface variant, a touch quieter for labels
+    t.primary      = gui.rgb(168, 199, 250);    // primary
+    t.primary_high = gui.rgb(190, 214, 252);
+    t.primary_low  = gui.rgb(140, 176, 238);
+    t.on_primary   = gui.rgb(6, 46, 111);
+    t.danger       = gui.rgb(255, 180, 171);    // error
+    t.success      = gui.rgb(109, 213, 140);
+    t.radius = 12;
+    return t;
+}
+
+/**
+ * The same palette, dimmed - the "Screen: dim" setting swaps to this. Every colour
+ * is about 58% of its full brightness, so on the LCD the whole screen gives off
+ * less light. A separate theme, not a layer over the top, so clicks still reach the UI.
+ */
+def material_dark_dim() : theme {
+    t := theme.dark();
+    t.background   = gui.rgb(10, 12, 15);
+    t.surface      = gui.rgb(17, 19, 22);
+    t.surface_high = gui.rgb(23, 24, 28);
+    t.border       = gui.rgb(39, 41, 46);
+    t.text         = gui.rgb(150, 150, 155);
+    t.text_dim     = gui.rgb(104, 107, 115);
+    t.primary      = gui.rgb(104, 123, 155);
+    t.primary_high = gui.rgb(118, 133, 156);
+    t.primary_low  = gui.rgb(87, 109, 147);
+    t.on_primary   = gui.rgb(3, 27, 64);
+    t.danger       = gui.rgb(158, 112, 106);
+    t.success      = gui.rgb(68, 132, 87);
+    t.radius = 12;
+    return t;
+}
+
+/**
+ * THE LIGHT THEME: Material 3 light - near-white surfaces, dark text, a deep blue
+ * for the main readings. Chosen with "Theme: light"; the dark one is the default.
+ */
+def material_light() : theme {
+    t := theme.light();
+    t.background   = gui.rgb(247, 248, 251);
+    t.surface      = gui.rgb(255, 255, 255);
+    t.surface_high = gui.rgb(230, 233, 240);
+    t.border       = gui.rgb(196, 200, 209);
+    t.text         = gui.rgb(26, 28, 33);
+    t.text_dim     = gui.rgb(92, 97, 107);
+    t.primary      = gui.rgb(40, 90, 175);
+    t.primary_high = gui.rgb(28, 72, 152);
+    t.primary_low  = gui.rgb(66, 116, 198);
+    t.on_primary   = gui.rgb(255, 255, 255);
+    t.danger       = gui.rgb(186, 26, 26);
+    t.success      = gui.rgb(27, 125, 68);
+    t.radius = 12;
+    return t;
+}
+
+/** the light theme, dimmed - "Screen: dim" while the theme is light */
+def material_light_dim() : theme {
+    t := theme.light();
+    t.background   = gui.rgb(198, 199, 203);
+    t.surface      = gui.rgb(206, 207, 210);
+    t.surface_high = gui.rgb(184, 187, 193);
+    t.border       = gui.rgb(157, 160, 167);
+    t.text         = gui.rgb(21, 22, 26);
+    t.text_dim     = gui.rgb(74, 78, 86);
+    t.primary      = gui.rgb(32, 72, 140);
+    t.primary_high = gui.rgb(22, 58, 122);
+    t.primary_low  = gui.rgb(53, 93, 158);
+    t.on_primary   = gui.rgb(242, 243, 245);
+    t.danger       = gui.rgb(149, 21, 21);
+    t.success      = gui.rgb(22, 100, 54);
+    t.radius = 12;
+    return t;
+}
+
+/**
+ * The colour of one channel's bar on the channels screen, by how busy it is
+ * (0 .. 1000). Bucketed - quiet grey through blue to amber and red - so a glance
+ * reads the band without fine gradients.
+ */
+def activity_color(level: long) : color {
+    if(level <= 40)  { return gui.rgb(44, 48, 56); }      // idle
+    if(level <= 200) { return gui.rgb(60, 92, 150); }     // a little
+    if(level <= 450) { return gui.rgb(108, 158, 246); }   // busy (blue)
+    if(level <= 700) { return gui.rgb(255, 185, 92); }    // amber
+    return gui.rgb(255, 120, 100);                         // very busy (red)
+}
+
+/** getting low: amber */
+def warning_color() : color { return gui.rgb(255, 185, 92); }
+
+/** the battery's colour: green, amber under 35%, red under 15% */
+def battery_color(percent: long) : color {
+    if(percent <= 15) { return gui.current_theme().danger; }
+    if(percent <= 35) { return warning_color(); }
+    return gui.current_theme().success;
+}
+
+// the mode chip: a tonal container for each mode, with its own text colour
+def normal_chip_color() : color { return gui.rgb(59, 72, 95); }
+def normal_chip_text() : color { return gui.rgb(214, 227, 255); }
+def sport_chip_color() : color { return gui.rgb(93, 63, 0); }
+def sport_chip_text() : color { return gui.rgb(255, 221, 183); }
+
+// the notice at the bottom: Material's snackbar, light on dark
+def snackbar_color() : color { return gui.rgb(226, 226, 233); }
+def snackbar_text() : color { return gui.rgb(46, 48, 54); }
+
+// a row in a list: the one in focus is a raised tonal container, the rest flat
+def row_selected_color() : color { return gui.current_theme().surface_high; }

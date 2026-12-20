@@ -1,0 +1,41 @@
+mod app.drone;
+
+import (
+    std.guikit.core.state,
+    common.network,
+    app.runtime
+)
+
+/**
+ * WHAT THE DRONE LAST SAID ABOUT ITSELF.
+ *
+ * The drone sends telemetry a few times a second (common.network.telemetry);
+ * `drone_inbox` hands each reading here, and a screen reads these states to show
+ * it. `received_at` is when the last one arrived, so the connection monitor can
+ * judge how fresh the picture is; `forget()` clears the readings when the link
+ * drops, so a screen never shows old numbers as if they were still true.
+ */
+class telemetry_store {
+    has_telemetry := new state<long>(0);                // 1 while the numbers below are current
+    altitude := new state<long>(0);                     // cm
+    speed := new state<long>(0);                        // cm/s
+    battery := new state<long>(0);                      // 0 .. 4 bars
+    drone_mode := new state<long>(FLIGHT_NORMAL);       // the mode the DRONE says it is in
+
+    received_at : long = 0 - 1;                         // when the last reading arrived (-1: none yet)
+
+    /** a reading that just arrived */
+    def apply(reading: telemetry, now: long) {
+        put(has_telemetry, 1);
+        put(altitude, reading.altitude_cm);
+        put(speed, reading.speed_cm_s);
+        put(battery, reading.battery);
+        put(drone_mode, reading.mode);
+        received_at = now;
+    }
+
+    /** the link dropped: the readings are no longer current */
+    def forget() {
+        put(has_telemetry, 0);
+    }
+}

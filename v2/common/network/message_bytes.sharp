@@ -1,0 +1,128 @@
+mod common.network;
+
+/**
+ * WRITING AND READING THE BYTES OF A MESSAGE
+ *
+ *      w := new byte_writer();
+ *      w.u8(mode).u16(altitude_cm).text("hello");
+ *      bytes := w.bytes();
+ *
+ *      r := new byte_reader(bytes);
+ *      mode := r.u8();  altitude := r.u16();  greeting := r.text();
+ *
+ * Numbers are written most significant byte first ("network order"), in the
+ * width the function names: u8 is 1 byte, u16 is 2, u32 is 4, i64 is 8. Text
+ * is its length as a u16 and then its bytes.
+ *
+ * A reader asked for more than there is does not throw half way through a
+ * message: it gives 0 (or "") and remembers that it ran out - `is_ok()` is
+ * false. The code that decodes a message asks once, at the end.
+ *
+ * The body these carry is a `message`'s bytes (message.sharp); the link cuts it
+ * into frames and puts it together again on the other side.
+ */
+class byte_writer {
+    private data : byte[] = new byte[32];
+    private used : long = 0;
+
+    private def ensure_room(more: long) {
+        if(used + more <= sizeof(data)) { return; }
+        size : long = sizeof(data) * 2;
+        while(size < used + more) { size = size * 2; }
+        grown := new byte[size];
+        for(i : long = 0; i < used; i++) { grown[i] = data[i]; }
+        data = grown;
+    }
+
+    def u8(value: long) : byte_writer {
+        ensure_room(1);
+        data[used] = (value & 255) as byte;
+        used++;
+        return self;
+    }
+
+    def u16(value: long) : byte_writer {
+        u8(value >> 8);
+        return u8(value);
+    }
+
+    def u32(value: long) : byte_writer {
+        u16(value >> 16);
+        return u16(value);
+    }
+
+    def i64(value: long) : byte_writer {
+        u32(value >> 32);
+        return u32(value);
+    }
+
+    /** the text's length as a u16, then its characters as bytes */
+    def text(value: string) : byte_writer {
+        count : long = value.size();
+        u16(count);
+        for(i : long = 0; i < count; i++) { u8(value.at(i) as long); }
+        return self;
+    }
+
+    def size() : long { return used; }
+
+    /** the bytes written so far, as an array of exactly that length */
+    def bytes() : byte[] {
+        made := new byte[used];
+        for(i : long = 0; i < used; i++) { made[i] = data[i]; }
+        return made;
+    }
+}
+
+class byte_reader {
+    private data : byte[];
+    private at : long = 0;
+    private ran_out : bool = false;
+
+    byte_reader(data: byte[]) {
+        self->data = data;
+    }
+
+    /** true when everything that was asked for was there */
+    def is_ok() : bool { return !ran_out; }
+
+    /** how many bytes have not been read yet */
+    def left() : long { return sizeof(data) - at; }
+
+    def u8() : long {
+        if(at >= sizeof(data)) {
+            ran_out = true;
+            return 0;
+        }
+        value : long = data[at] & 255;
+        at++;
+        return value;
+    }
+
+    def u16() : long {
+        high : long = u8();
+        return (high << 8) | u8();
+    }
+
+    def u32() : long {
+        high : long = u16();
+        return (high << 16) | u16();
+    }
+
+    def i64() : long {
+        high : long = u32();
+        return (high << 32) | u32();
+    }
+
+    def text() : string {
+        count : long = u16();
+        if(count > left()) {
+            ran_out = true;
+            return "";
+        }
+        if(count == 0) { return ""; }
+        chars := new char[count];
+        for(i : long = 0; i < count; i++) { chars[i] = u8() as char; }
+        return new string(chars);
+    }
+}

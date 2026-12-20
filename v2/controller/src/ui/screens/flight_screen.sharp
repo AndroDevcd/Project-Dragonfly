@@ -1,0 +1,136 @@
+mod ui.screens;
+
+import (
+    std.guikit.*,
+    ui.nav,
+    ui.parts,
+    ui.theme,
+    ui.model
+)
+
+/**
+ * THE FLIGHT SCREEN: what the pilot looks at while flying (320 x 240, landscape).
+ *
+ *       MENU  09:41                              |||| 11.8V [batt]
+ *      +------------------------------+  +---------------------+
+ *      | SPEED            ALTITUDE    |  | THROTTLE        0 % |
+ *      | 142 cm/s         1.83 m      |  | HEADING           0 |
+ *      |                              |  | DISTANCE        0 m |
+ *      +------------------------------+  +---------------------+
+ *      +--------------------------------------------------------+
+ *      | MODE   NORMAL                            ● connected   |
+ *      +--------------------------------------------------------+
+ *      [ a notice, for a few seconds, over the bottom ]
+ *
+ * The left card is as tall as the three reading rows beside it. While there is no
+ * link the readings make way for "Signal lost" instead of showing numbers that
+ * are no longer true. MENU (SELECT, or a long press) opens the settings. The mode
+ * follows the physical sport switch; the bar just shows it. The screen decides
+ * nothing: it reads the model and hands clicks to it.
+ */
+const READINGS_HEIGHT : long = 104;
+
+class flight_screen base nav_screen {
+    private model := model_of<flight_model>();
+
+    flight_screen(nav: navigator) {
+        arm(nav);
+    }
+
+    override def build() : element {
+        // the one thing the buttons do here: SELECT opens the settings
+        begin();
+        open := item({ -> go(to_settings()); });
+        words : string = model.notice();
+        return stack(modifier().fill()) {
+            page(open);
+            if(sizeof(words.data) > 0) {
+                snackbar(words, { -> model.dismiss_notice(); });
+            }
+        }.place(ALIGN_CENTER, ALIGN_END);
+    }
+
+    private def page(open: nav_item) : element {
+        t := gui.current_theme();
+        return column(modifier().fill().background(t.background).padding(8)) {
+            status_bar(open);
+            if(model.is_connected()) {
+                readings();
+            } else {
+                no_link();
+            }
+            spacer();
+            mode_bar();
+        }.gap(8);
+    }
+
+    /** the menu button and clock on the left; the signal, voltage and battery on the right */
+    private def status_bar(open: nav_item) : element {
+        t := gui.current_theme();
+        menu_fill := open.marked ? t.primary : t.surface_high;
+        menu_ink := open.marked ? t.on_primary : t.text_dim;
+        return row(modifier().fill_width().padding(4, 0).tag("status_bar")) {
+            text("MENU", modifier().padding(8, 3).corner(8).background(menu_fill).click(open.click))
+                .size(10).bold().color(menu_ink);
+            text(model.clock_text(), modifier().tag("clock")).size(14).bold();
+            spacer();
+            signal_bars(model.signal());
+            text(model.volts_text() + "V").size(12).dim();
+            battery_icon(model.battery_percent());
+        }.gap(8).align(ALIGN_CENTER);
+    }
+
+    /** the speed and altitude big on the left; the smaller readings listed on the right, the same height */
+    private def readings() : element {
+        t := gui.current_theme();
+        return row(modifier().fill_width().height(READINGS_HEIGHT)) {
+            row(surface_box().grow(1.0).fill_height().padding(14, 12)) {
+                column(modifier().grow(1.0)) {
+                    caption("SPEED");
+                    row(modifier()) {
+                        text(model.speed_text()).size(36).bold().color(t.primary);
+                        text("cm/s").size(11).dim();
+                    }.gap(4).align(ALIGN_END);
+                }.gap(2);
+                column(modifier()) {
+                    caption("ALTITUDE");
+                    row(modifier()) {
+                        text(model.altitude_text()).size(24).bold();
+                        text("m").size(11).dim();
+                    }.gap(3).align(ALIGN_END);
+                }.gap(2).align(ALIGN_END);
+            }.align(ALIGN_CENTER);
+            column(modifier().width(120).fill_height()) {
+                reading_row("THROTTLE", "" + model.throttle.value, "%");
+                reading_row("HEADING", "" + model.heading.value, "");
+                reading_row("DISTANCE", "" + model.distance.value, "m");
+            }.gap(6);
+        }.gap(8);
+    }
+
+    /** no link: say so, where the readings would be */
+    private def no_link() : element {
+        t := gui.current_theme();
+        lost : bool = model.is_lost();
+        words : string = lost ? "Signal lost" : "Searching";
+        tint := lost ? t.danger : t.text_dim;
+        return column(surface_box().fill_width().height(READINGS_HEIGHT)) {
+            text(words).size(20).bold().color(tint);
+            text("bring the drone closer").size(11).dim();
+        }.gap(4).align(ALIGN_CENTER).justify(ALIGN_CENTER);
+    }
+
+    /** the mode the sport switch chose, and whether the drone is there */
+    private def mode_bar() : element {
+        t := gui.current_theme();
+        connected : bool = model.is_connected();
+        word : string = connected ? "● connected" : "○ searching";
+        tint := connected ? t.success : t.text_dim;
+        return row(surface_box().fill_width().padding(12, 9)) {
+            caption("MODE");
+            mode_chip(model.is_sport());
+            spacer();
+            text(word).size(11).bold().color(tint);
+        }.gap(10).align(ALIGN_CENTER);
+    }
+}

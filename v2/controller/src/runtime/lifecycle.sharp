@@ -1,0 +1,25 @@
+mod app.runtime;
+
+/**
+ * WHETHER THE PROGRAM KEEPS RUNNING, and whether it should reboot the Pi.
+ *
+ * Kept apart from the stepping so a screen that asks to reboot (the reboot
+ * screen) depends only on this, not on the whole controller. `main` reads
+ * `wants_reboot` after the window closes and reboots the Raspberry Pi then,
+ * which brings the controller software and the display back up together.
+ */
+class lifecycle {
+    private keep_running : bool = true;
+    wants_reboot : bool = false;
+
+    def is_running() : bool { return keep_running; }
+
+    /** stop the program the tidy way */
+    def request_stop() { keep_running = false; }
+
+    /** stop, and reboot the Raspberry Pi */
+    def reboot() {
+        wants_reboot = true;
+        keep_running = false;
+    }
+}

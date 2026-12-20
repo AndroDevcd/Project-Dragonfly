@@ -1,0 +1,30 @@
+mod app.input;
+
+import (
+    app.runtime,
+    app.hardware
+)
+
+/**
+ * THE PANEL'S TWO BUTTONS, read each turn.
+ *
+ * It samples the hardware's UP and DOWN buttons through the button_reader, which
+ * turns the two levels into events (a press, both-together, a long press). The
+ * loop asks `next_event()` and hands what it gets to the button_router, so the
+ * screen in front moves and chooses. On a PC with no panel this simply reads two
+ * buttons that are never pressed, and the on-screen stand-ins drive the router
+ * instead.
+ */
+class button_input : steppable {
+    private inject hardware : controller_hardware;
+    private reader := new button_reader();
+
+    override def step(now: long) {
+        reader.sample(hardware.up.is_pressed(), hardware.down.is_pressed(), now);
+    }
+
+    /** the next button event, or BUTTON_NONE */
+    def next_event() : long {
+        return reader.next_event();
+    }
+}

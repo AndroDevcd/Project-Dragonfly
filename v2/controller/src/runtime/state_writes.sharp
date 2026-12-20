@@ -1,0 +1,26 @@
+mod app.runtime;
+
+import (
+    std.guikit.core.state,
+    common.network
+)
+
+/**
+ * WRITE A STATE ONLY WHEN IT IS A NEW VALUE.
+ *
+ * Assigning a guikit `state` builds every screen that read it again, also when
+ * the value is the one it had. The services step many times a second, so they
+ * write through these guards: a screen is built again when something it shows
+ * changed, and at no other time.
+ */
+def put(cell: state<long>, v: long) {
+    if(cell.peek() != v) { cell.value = v; }
+}
+
+def put_text(cell: state<string>, v: string) {
+    if(cell.peek() != v) { cell.value = v; }
+}
+
+def put_link(cell: state<link_state>, v: link_state) {
+    if(cell.peek() != v) { cell.value = v; }
+}

@@ -1,0 +1,18 @@
+mod app.runtime;
+
+/**
+ * SOMETHING THE LOOP DRIVES ONCE A TURN.
+ *
+ * Each part of the controller is a small, self-contained service that does its
+ * own work in `step(now)` and keeps its own state (the drone's last telemetry,
+ * the connection, the channel ...). The `controller` holds them in the order
+ * they must run and steps them all each turn; nothing here blocks or starts a
+ * thread. A view model reads whichever of these services it shows - it never
+ * reaches for one big object.
+ *
+ *      now     the time this turn began, in epoch milliseconds, the same value
+ *              given to every service so they all agree on "now"
+ */
+interface steppable {
+    def step(now: long);
+}

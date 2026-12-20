@@ -1,0 +1,39 @@
+mod app.pilot;
+
+import (
+    std.guikit.core.state,
+    app.runtime,
+    app.settings
+)
+
+/**
+ * THE CLOCK on the status bar, in the pilot's own time.
+ *
+ * The time is UTC with the pilot's `utc_offset` added (settings), so the panel
+ * reads right wherever it is flown without a timezone database. Every screen's
+ * top bar reads `text`.
+ */
+class pilot_clock : steppable {
+    private inject settings : settings_manager;
+
+    text := new state<string>("--:--");
+
+    override def step(now: long) {
+        minutes : long = now / 60000;
+        minutes = minutes + settings.utc_offset.peek_value() * 60;
+        minutes = ((minutes % 1440) + 1440) % 1440;
+        put_text(text, clock_text_of(minutes));
+    }
+}
+
+/** "09:05" for a time of day given in minutes since midnight */
+def clock_text_of(minutes: long) : string {
+    hours : long = minutes / 60;            // (a whole number: `long` keeps it whole)
+    hours = hours % 24;
+    rest : long = minutes % 60;
+    words := "";
+    if(hours < 10) { words = "0"; }
+    words = words + hours + ":";
+    if(rest < 10) { words = words + "0"; }
+    return words + rest;
+}

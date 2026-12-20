@@ -1,0 +1,105 @@
+mod app.flight;
+
+import (
+    std.guikit.core.state,
+    common.network,
+    common.util,
+    app.runtime,
+    app.hardware,
+    app.settings
+)
+
+/**
+ * THE FLIGHT MODE: the physical SPORT switch, told to the drone.
+ *
+ * The switch is the mode - normal or sport - so this reads it (debounced, so a
+ * flip's contact bounce does not flicker the mode) and writes it to the
+ * settings, where the chip and the settings line read it.
+ *
+ * The drone is the one that must obey it, so the mode is SENT, reliably, and
+ * counts as told only when the drone acknowledged it (`is_pending` is true until
+ * then). A message that failed - the drone was out of reach - is sent again; so
+ * is the mode after the connection came back, because a drone that was restarted
+ * is in normal mode again.
+ */
+const SPORT_DEBOUNCE_MS : long = 20;
+
+class flight_mode : steppable {
+    private inject net : radio_link;
+    private inject hardware : controller_hardware;
+    private inject settings : settings_manager;
+    private inject log : logger;
+    private const tag := "controller";
+
+    pending := new state<long>(0);              // 1 until the drone has acknowledged the chosen mode
+
+    private sent : long = 0 - 1;                // the mode the drone last acknowledged (-1: none yet)
+    private delivery_in_flight : delivery? = null;  // the set_mode on its way
+    private wanted : long = 0 - 1;              // ... and the mode it carries
+
+    // the sport switch, debounced
+    private sport_on : bool = false;            // the last steady reading
+    private sport_candidate : bool = false;     // a reading not yet held long enough
+    private sport_changed_at : long = 0;
+    private logged_sport : long = 0 - 1;
+
+    flight_mode() {
+        sport_on = hardware.is_sport_mode_on();     // start from where the switch actually is
+        sport_candidate = sport_on;
+    }
+
+    override def step(now: long) {
+        follow_switch(now);
+        send_to_drone();
+        put(pending, is_pending() ? 1 : 0);
+    }
+
+    /** drive the chosen mode from the physical switch */
+    private def follow_switch(now: long) {
+        reading : bool = hardware.is_sport_mode_on();
+        if(reading != sport_candidate) {
+            sport_candidate = reading;          // a change began: wait for it to hold
+            sport_changed_at = now;
+        } else if(sport_candidate != sport_on && now - sport_changed_at >= SPORT_DEBOUNCE_MS) {
+            sport_on = sport_candidate;         // held long enough: take it
+        }
+
+        on : long = sport_on ? 1 : 0;
+        if(on != logged_sport) {
+            logged_sport = on;
+            log.event(tag, sport_on ? "sport mode: ON" : "sport mode: off");
+        }
+        target : long = sport_on ? FLIGHT_SPORT : FLIGHT_NORMAL;
+        if(settings.flight_mode.peek_value() != target) { settings.flight_mode.try_set(target); }
+    }
+
+    /** send the chosen mode to the drone until it has it */
+    private def send_to_drone() {
+        if(!net.is_connected()) {
+            sent = 0 - 1;
+            delivery_in_flight = null;
+            return;
+        }
+        if(delivery_in_flight != null) {
+            if(delivery_in_flight!!.is_delivered()) {
+                sent = wanted;
+                delivery_in_flight = null;
+                log.event(tag, "flight mode: drone has mode " + sent);
+            } else if(delivery_in_flight!!.has_failed()) {
+                delivery_in_flight = null;
+            }
+            return;
+        }
+        if(sent != settings.flight_mode.peek_value()) {
+            wanted = settings.flight_mode.peek_value();
+            delivery_in_flight = net.send(new set_mode(wanted).to_message());
+            log.event(tag, "flight mode: sending " + wanted);
+        }
+    }
+
+    /** true while the drone has not acknowledged the chosen mode */
+    def is_pending() : bool { return sent != settings.flight_mode.peek_value(); }
+
+    /** true while the switch is in the SPORT position (for a screen that shows it) */
+    def is_sport() : bool { return sport_on; }
+}

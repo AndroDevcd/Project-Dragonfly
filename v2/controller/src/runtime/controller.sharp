@@ -1,0 +1,89 @@
+mod app.runtime;
+
+import (
+    std.time,
+    common.devices,
+    common.network,
+    common.util,
+    app.hardware,
+    app.input,
+    app.drone,
+    app.link,
+    app.pilot,
+    app.radio,
+    app.flight
+)
+
+/**
+ * THE CONTROLLER, as the loop sees it: step everything once a turn, in order.
+ *
+ *      for(;;) { controller.step(); }
+ *
+ * This holds NO state and makes NO decisions. It is the composition root: it
+ * knows the services and the order they must run, and nothing else. Each service
+ * keeps its own state and does its own work (app.drone, app.link, app.radio ...);
+ * a screen reads whichever of them it shows. The order matters and is the whole
+ * point of this class:
+ *
+ *      1. the link           frames in, acknowledgements, resends, the inbox filled
+ *      2. the channel        a move that completed; the way home; the scan
+ *      3. the inbox          what the drone said, sorted to the stores
+ *      4. the connection     connected / lost, the signal bars (reads the inbox's freshness)
+ *      5. the clock          the time on the status bar
+ *      6. the notices        the current line expires
+ *      7. the light          the panel LED follows the connection
+ *      8. the radio power    carried out when the setting changes
+ *      9. the flight mode    the sport switch, sent to the drone
+ *     10. the buttons        the panel's two buttons, read for the loop
+ *
+ * Nothing waits and there are no threads: it all happens inside this one step.
+ */
+class controller {
+    private inject net : radio_link;
+    private inject channels : channel_coordinator;
+    private inject inbox : drone_inbox;
+    private inject connection : connection_monitor;
+    private inject clock : pilot_clock;
+    private inject notices : notice_center;
+    private inject light : connecting_light;
+    private inject power : radio_power;
+    private inject flight : flight_mode;
+    private inject buttons : button_input;
+
+    private inject hardware : controller_hardware;
+    private inject log : logger;
+    private const tag := "controller";
+
+    controller() {
+        net.connect();
+        log.event(tag, "link: connecting on channel " + RADIO_CHANNEL);
+    }
+
+    /** one turn of the loop */
+    def step() {
+        now : long = date_time.now_ms();
+        net.step();
+        channels.step(now);
+        inbox.step(now);
+        connection.step(now);
+        clock.step(now);
+        notices.step(now);
+        light.step(now);
+        power.step(now);
+        flight.step(now);
+        buttons.step(now);
+    }
+
+    /** the next physical-button event, for the loop to hand to the button_router */
+    def next_button() : long { return buttons.next_event(); }
+
+    /**
+     * LEAVE THE HARDWARE TIDY: the light off, the radio and its pins given back.
+     * Called once, after the last step(), when the program is told to stop.
+     */
+    def shut_down(wants_reboot: bool) {
+        log.event(tag, wants_reboot ? "controller rebooting" : "controller stopping");
+        hardware.connecting_light.off();
+        hardware.close();
+    }
+}

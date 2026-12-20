@@ -49,7 +49,7 @@ class message_types {
     // ---- controller -> drone
     static const SET_MODE : long = 16;        // normal / sport
     static const STEER : long = 17;           // the sticks
-    static const JAM : long = 18;             // disturb a channel
+    // 18 was JAM, and is retired: it is never reused, so an old drone cannot misread a new controller
     static const SET_CHANNEL : long = 19;     // both move to another radio channel
 
     // ---- drone -> controller
@@ -62,7 +62,6 @@ class message_types {
             HEARTBEAT -> { return "heartbeat"; }
             SET_MODE -> { return "set_mode"; }
             STEER -> { return "steer"; }
-            JAM -> { return "jam"; }
             SET_CHANNEL -> { return "set_channel"; }
             TELEMETRY -> { return "telemetry"; }
             NOTICE -> { return "notice"; }
