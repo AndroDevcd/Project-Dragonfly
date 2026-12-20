@@ -1,7 +1,7 @@
 {
   "github.com/androdevcd/circuit": {
-    "version": "0.2.1",
-    "sha256": "990d7ed77c8e5ab86fc77c294ac21955e55a90ff93ba7aa9f62ef837cd561ad8",
-    "url": "https://github.com/androdevcd/circuit/tree/v0.2.1"
+    "version": "0.2.2",
+    "sha256": "81d332b0cb0565c724da9fbbe3058b0b4740ac85f44a1d384839e24957b0e5af",
+    "url": "https://github.com/androdevcd/circuit/tree/v0.2.2"
   }
 }
